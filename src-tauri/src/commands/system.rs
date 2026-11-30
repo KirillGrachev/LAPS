@@ -1,7 +1,11 @@
 //! Системные команды: сведения об окружении, открытие внешних ссылок.
 
+use std::path::PathBuf;
+
 use serde::Serialize;
-use tauri::State;
+use tauri::{AppHandle, Manager, State};
+use tauri_plugin_opener::OpenerExt;
+use zeroize::Zeroizing;
 
 use crate::error::AppError;
 use crate::services::audit::current_actor;
@@ -12,20 +16,31 @@ use super::{run_blocking, AdSession};
 /// Запись в буфер обмена нативно, без разрешений WebView.
 ///
 /// Доступна только после входа: команда вызывается при копировании пароля.
+/// Значение запоминается в `AppState`, чтобы очистить буфер при закрытии
+/// приложения, если таймер автоочистки не успел.
 #[tauri::command]
 pub async fn write_clipboard_text(
     state: State<'_, AppState>,
     text: String,
 ) -> Result<(), AppError> {
     let _session = AdSession::gated(&state).await?;
-    run_blocking(move || {
+    if let Ok(mut guard) = state.clipboard_secret.lock() {
+        *guard = Some(Zeroizing::new(text.clone()));
+    }
+    let result = run_blocking(move || {
         let mut clipboard = arboard::Clipboard::new()
             .map_err(|e| AppError::Internal(format!("буфер обмена недоступен: {e}")))?;
         clipboard
             .set_text(text)
             .map_err(|e| AppError::Internal(format!("не удалось записать буфер обмена: {e}")))
     })
-    .await
+    .await;
+    if result.is_err() {
+        if let Ok(mut guard) = state.clipboard_secret.lock() {
+            *guard = None;
+        }
+    }
+    result
 }
 
 /// Очищает буфер обмена, только если там лежит ожидаемое значение.
@@ -33,8 +48,11 @@ pub async fn write_clipboard_text(
 /// Наружу не отдаётся содержимое буфера: WebView узнаёт лишь факт очистки.
 /// Сессия не требуется, чтобы очистка работала при выходе и потере сессии.
 #[tauri::command]
-pub async fn clear_clipboard_if_equals(expected: String) -> Result<bool, AppError> {
-    run_blocking(move || {
+pub async fn clear_clipboard_if_equals(
+    state: State<'_, AppState>,
+    expected: String,
+) -> Result<bool, AppError> {
+    let cleared = run_blocking(move || {
         let mut clipboard = arboard::Clipboard::new()
             .map_err(|e| AppError::Internal(format!("буфер обмена недоступен: {e}")))?;
         match clipboard.get_text() {
@@ -51,7 +69,74 @@ pub async fn clear_clipboard_if_equals(expected: String) -> Result<bool, AppErro
             ))),
         }
     })
-    .await
+    .await?;
+    if cleared {
+        if let Ok(mut guard) = state.clipboard_secret.lock() {
+            *guard = None;
+        }
+    }
+    Ok(cleared)
+}
+
+/// Синхронная очистка при закрытии окна: таймер JS уже не успеет.
+pub fn clear_clipboard_if_secret(state: &AppState) {
+    let Ok(mut guard) = state.clipboard_secret.lock() else {
+        return;
+    };
+    let Some(secret) = guard.as_ref() else {
+        return;
+    };
+    let Ok(mut clipboard) = arboard::Clipboard::new() else {
+        return;
+    };
+    let current = clipboard.get_text().unwrap_or_default();
+    if current == secret.as_str() {
+        let _ = clipboard.set_text(String::new());
+    }
+    *guard = None;
+}
+
+/// Собирает папку диагностики: app-логи, audit-логи, конфиг без секретов.
+#[tauri::command]
+pub async fn collect_diagnostics(app: AppHandle) -> Result<String, AppError> {
+    let state = app.state::<AppState>();
+    let config_dir = state.config_dir.clone();
+
+    let target = run_blocking(move || -> Result<PathBuf, AppError> {
+        let target = config_dir.join(format!(
+            "diagnostics-{}",
+            crate::services::laps::time::archive_stamp_local()
+        ));
+        std::fs::create_dir_all(&target)?;
+        for name in ["config.json", "window.json"] {
+            let source = config_dir.join(name);
+            if source.is_file() {
+                let _ = std::fs::copy(&source, target.join(name));
+            }
+        }
+        if let Ok(entries) = std::fs::read_dir(config_dir.join("logs")) {
+            for entry in entries.flatten() {
+                if entry.path().is_file() {
+                    let _ = std::fs::copy(entry.path(), target.join(entry.file_name()));
+                }
+            }
+        }
+        std::fs::write(
+            target.join("environment.txt"),
+            format!(
+                "KMAruda LAPS {}\nOS: {}\nARCH: {}\n",
+                env!("CARGO_PKG_VERSION"),
+                std::env::consts::OS,
+                std::env::consts::ARCH
+            ),
+        )?;
+        Ok(target)
+    })
+    .await?;
+
+    let path = target.to_string_lossy().into_owned();
+    let _ = app.opener().open_path(path.clone(), None::<String>);
+    Ok(path)
 }
 
 /// Сведения об окружении для вкладки «О программе» и статусной панели.

@@ -1,4 +1,4 @@
-import { Search, ScrollText, Settings, Info, X, LogOut } from 'lucide-react';
+import { Search, ScrollText, Settings, Info, X } from '../ui/icons';
 import * as Dialog from '@radix-ui/react-dialog';
 import { AnimatePresence, motion } from 'motion/react';
 import { useState } from 'react';
@@ -70,11 +70,12 @@ export function Sidebar({ activeTab, setActiveTab, isMobileMenuOpen, closeMobile
                     )}
                 </div>
 
-                <div className="shrink-0 py-3 flex flex-col gap-1">
+                <nav className="shrink-0 py-3 flex flex-col gap-1" aria-label={t('app.menu')}>
                     {NAV_ITEMS.map(({ id, label, icon: Icon }) => (
                         <button
                             key={id}
                             className={activeTab === id ? navItemActive : navItemInactive}
+                            aria-current={activeTab === id ? 'page' : undefined}
                             onClick={() => {
                                 setActiveTab(id);
                                 closeMobileMenu();
@@ -91,7 +92,7 @@ export function Sidebar({ activeTab, setActiveTab, isMobileMenuOpen, closeMobile
                             <span className="truncate">{label}</span>
                         </button>
                     ))}
-                </div>
+                </nav>
 
                 <div className="mt-auto p-3 flex flex-col gap-1.5 shrink-0 border-t border-border bg-surface">
                     <div className="bg-background/50 rounded-lg p-3 flex flex-col gap-3 border border-border">
@@ -110,7 +111,6 @@ export function Sidebar({ activeTab, setActiveTab, isMobileMenuOpen, closeMobile
                             onClick={() => void logout()}
                             className="flex items-center justify-center gap-2 w-full py-2 px-3 bg-foreground/5 hover:bg-red-500/10 text-foreground/60 hover:text-red-500 rounded-lg transition-all duration-300 text-ui-xs font-black uppercase tracking-tight group"
                         >
-                            <LogOut size={12} className="group-hover:scale-110 transition-transform shrink-0" />
                             <span>{t('auth.logout')}</span>
                         </button>
                         {!config.ldapUrl && !config.testMode && (

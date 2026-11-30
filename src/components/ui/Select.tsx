@@ -1,6 +1,6 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Check, ChevronDown } from 'lucide-react';
+import { Check, ChevronDown } from './icons';
 import { usePopoverPosition } from './usePopoverPosition';
 
 export interface SelectOption<T extends string | number> {
@@ -18,7 +18,7 @@ interface SelectProps<T extends string | number> {
     disabled?: boolean;
 }
 
-const ROW_HEIGHT = 42;
+const ROW_HEIGHT = 46;
 const MAX_ROWS = 5;
 
 /**
@@ -40,11 +40,20 @@ export function Select<T extends string | number>({
     disabled,
 }: SelectProps<T>) {
     const [open, setOpen] = useState(false);
+    const [activeIndex, setActiveIndex] = useState(0);
     const rootRef = useRef<HTMLDivElement>(null);
     const popRef = useRef<HTMLDivElement>(null);
+    const triggerRef = useRef<HTMLButtonElement>(null);
+    const listId = useId();
 
-    const panelHeight = Math.min(options.length, MAX_ROWS) * ROW_HEIGHT + 12;
+    const panelHeight = Math.min(options.length, MAX_ROWS) * ROW_HEIGHT + 24;
     const position = usePopoverPosition(rootRef, open, 0, panelHeight);
+    const selectedIndex = Math.max(
+        0,
+        options.findIndex((option) => option.value === value),
+    );
+    const selected = options[selectedIndex];
+    const optionId = (index: number) => `${listId}-option-${index}`;
 
     useEffect(() => {
         if (!open) return;
@@ -54,7 +63,10 @@ export function Select<T extends string | number>({
             setOpen(false);
         };
         const onKeyDown = (e: KeyboardEvent) => {
-            if (e.key === 'Escape') setOpen(false);
+            if (e.key === 'Escape') {
+                setOpen(false);
+                triggerRef.current?.focus();
+            }
         };
         document.addEventListener('mousedown', onPointerDown);
         document.addEventListener('keydown', onKeyDown);
@@ -62,26 +74,91 @@ export function Select<T extends string | number>({
             document.removeEventListener('mousedown', onPointerDown);
             document.removeEventListener('keydown', onKeyDown);
         };
-    }, [open]);
+    }, [open, selectedIndex]);
 
-    const selected = options.find((option) => option.value === value);
+    const choose = (index: number) => {
+        const option = options[index];
+        if (!option) return;
+        onChange(option.value);
+        setOpen(false);
+        triggerRef.current?.focus();
+    };
+
+    const onTriggerKeyDown = (event: React.KeyboardEvent<HTMLButtonElement>) => {
+        if (disabled) return;
+        const key = event.key;
+        if (!open) {
+            if (key === 'ArrowDown' || key === 'ArrowUp' || key === 'Enter' || key === ' ') {
+                event.preventDefault();
+                setActiveIndex(
+                    key === 'ArrowDown'
+                        ? Math.min(options.length - 1, selectedIndex + 1)
+                        : key === 'ArrowUp'
+                          ? Math.max(0, selectedIndex - 1)
+                          : selectedIndex,
+                );
+                setOpen(true);
+            }
+            return;
+        }
+
+        if (key === 'ArrowDown') {
+            event.preventDefault();
+            setActiveIndex((index) => Math.min(options.length - 1, index + 1));
+        } else if (key === 'ArrowUp') {
+            event.preventDefault();
+            setActiveIndex((index) => Math.max(0, index - 1));
+        } else if (key === 'Home') {
+            event.preventDefault();
+            setActiveIndex(0);
+        } else if (key === 'End') {
+            event.preventDefault();
+            setActiveIndex(options.length - 1);
+        } else if (key === 'Enter' || key === ' ') {
+            event.preventDefault();
+            choose(activeIndex);
+        } else if (key === 'Escape') {
+            event.preventDefault();
+            setOpen(false);
+        } else if (key === 'Tab') {
+            setOpen(false);
+        } else if (key.length === 1 && key.trim()) {
+            const needle = key.toLocaleLowerCase();
+            const start = (activeIndex + 1) % options.length;
+            const found = options.findIndex((_, index) => {
+                const position = (start + index) % options.length;
+                return options[position].label.toLocaleLowerCase().startsWith(needle);
+            });
+            if (found >= 0) {
+                setActiveIndex((start + found) % options.length);
+            }
+        }
+    };
 
     return (
         <div ref={rootRef} className={`relative ${className}`}>
             <button
+                ref={triggerRef}
                 type="button"
                 id={id}
+                role="combobox"
                 aria-label={ariaLabel}
                 aria-haspopup="listbox"
                 aria-expanded={open}
+                aria-controls={open ? listId : undefined}
+                aria-activedescendant={open ? optionId(activeIndex) : undefined}
                 disabled={disabled}
-                onClick={() => setOpen((v) => !v)}
-                className="relative w-full h-[42px] rounded-[10px] border border-border bg-[#e2e8f0] dark:bg-white/[0.08] pl-4 pr-10 text-center text-ui-md font-semibold text-foreground transition-colors focus:border-foreground/30 focus:outline-none disabled:opacity-60 disabled:cursor-not-allowed"
+                onClick={() => {
+                    if (!open) setActiveIndex(selectedIndex);
+                    setOpen((value) => !value);
+                }}
+                onKeyDown={onTriggerKeyDown}
+                className="relative w-full h-[40px] rounded-[10px] border border-border bg-input px-3 flex items-center justify-between gap-2 text-left text-ui-base font-semibold text-foreground outline-none transition-colors focus-visible:ring-2 focus-visible:ring-primary/30 disabled:opacity-60 disabled:cursor-not-allowed"
             >
-                <span className="block truncate">{selected?.label ?? ''}</span>
+                <span className="truncate">{selected?.label ?? ''}</span>
                 <ChevronDown
-                    size={15}
-                    className={`absolute right-3 top-1/2 -translate-y-1/2 text-muted-foreground opacity-70 pointer-events-none transition-transform duration-200 ${
+                    size={16}
+                    className={`shrink-0 text-muted-foreground opacity-70 pointer-events-none transition-transform duration-200 ${
                         open ? 'rotate-180' : ''
                     }`}
                 />
@@ -91,36 +168,45 @@ export function Select<T extends string | number>({
                 position &&
                 createPortal(
                     <div
+                        id={listId}
                         ref={popRef}
                         style={{
                             position: position.position,
                             left: position.left,
                             top: position.top,
                             width: position.width,
+                            maxHeight: position.maxHeight,
                         }}
                         role="listbox"
-                        className="z-[95] rounded-[12px] bg-[#e2e8f0] dark:bg-[#1b1b1f] border border-border shadow-[0_4px_20px_rgba(0,0,0,0.18)] py-1.5 max-h-60 overflow-y-auto scrollbar-hide"
+                        className={`z-[95] rounded-[12px] bg-surface dark:bg-[#1b1b1f] border border-border shadow-[0_4px_20px_rgba(0,0,0,0.18)] py-1.5 ${
+                            options.length > MAX_ROWS || position.maxHeight < panelHeight
+                                ? 'overflow-y-auto scrollbar-hide'
+                                : 'overflow-hidden'
+                        }`}
                     >
-                        {options.map((option) => {
+                        {options.map((option, index) => {
                             const isSelected = option.value === value;
+                            const isActive = index === activeIndex;
                             return (
                                 <button
                                     key={String(option.value)}
+                                    id={optionId(index)}
                                     type="button"
                                     role="option"
+                                    tabIndex={-1}
                                     aria-selected={isSelected}
-                                    onClick={() => {
-                                        onChange(option.value);
-                                        setOpen(false);
-                                    }}
-                                    className={`w-full px-4 py-2.5 text-center text-ui-base font-bold transition-colors flex items-center justify-center gap-2 ${
+                                    onMouseEnter={() => setActiveIndex(index)}
+                                    onClick={() => choose(index)}
+                                    className={`w-full px-3.5 py-2.5 text-left text-ui-base font-semibold transition-colors flex items-center justify-between gap-3 ${
                                         isSelected
                                             ? 'text-primary bg-primary/10'
-                                            : 'text-foreground hover:bg-[#dde4ed] dark:hover:bg-white/[0.12]'
+                                            : isActive
+                                              ? 'text-foreground bg-surface-hover'
+                                              : 'text-foreground hover:bg-surface-hover'
                                     }`}
                                 >
-                                    {isSelected && <Check size={13} className="shrink-0" />}
                                     <span className="truncate">{option.label}</span>
+                                    {isSelected && <Check size={16} className="shrink-0" />}
                                 </button>
                             );
                         })}

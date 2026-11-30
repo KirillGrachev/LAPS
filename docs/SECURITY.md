@@ -9,7 +9,8 @@ or a domain credential.
 
 | Version | Supported |
 | --- | --- |
-| 2.2.x | Yes |
+| 2.3.x | Yes |
+| 2.2.x | No |
 | 2.1.x | No |
 | 1.x (PowerShell) | No |
 
@@ -87,12 +88,15 @@ Out of scope:
 - **Clipboard access goes through Rust.** The WebView writes text through a
   session-gated command and never reads arbitrary clipboard content: auto-clear
   compares the value in the backend and removes it only when it still holds the
-  password. In the browser demo the Clipboard API is used instead.
+  password; a best-effort cleanup also runs when the window closes. In the
+  browser demo the Clipboard API is used instead.
 - **Audit is written by Rust commands**, not by the UI, for search, failures,
   rotation, copy, sign-in, sign-out, configuration and connection tests. It can
   be switched off in settings; turning it off is not itself audited. Write
-  failures are logged as warnings and do not fail the operation. The journal is
-  local plain text and is not tamper-evident.
+  failures are logged as warnings and do not fail the operation. The journal and
+  the application log live under `%APPDATA%\KMAruda LAPS\logs`; the diagnostics
+  command copies them, `config.json` and `window.json` into a bundle. The journal
+  is local plain text and is not tamper-evident.
 - **No PowerShell or shell is executed.** `lapsutil.dll` is loaded by full path
   from the Windows directory; `open_external` uses an allow-list and the OS
   handler without a shell.

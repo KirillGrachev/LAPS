@@ -1,8 +1,8 @@
 import { HTMLAttributes, TdHTMLAttributes, ThHTMLAttributes, forwardRef } from 'react';
 
 const Table = forwardRef<HTMLTableElement, HTMLAttributes<HTMLTableElement>>(({ className = '', ...props }, ref) => (
-    <div className="overflow-x-auto w-full">
-        <table ref={ref} className={`w-full border-collapse text-ui-base min-w-[980px] ${className}`} {...props} />
+    <div className="overflow-x-auto w-full pb-1">
+        <table ref={ref} className={`w-full border-collapse text-ui-base min-w-[860px] ${className}`} {...props} />
     </div>
 ));
 Table.displayName = 'Table';
@@ -21,7 +21,7 @@ const TableRow = forwardRef<HTMLTableRowElement, HTMLAttributes<HTMLTableRowElem
     ({ className = '', ...props }, ref) => (
         <tr
             ref={ref}
-            className={`border-b border-[#e2e8f0] dark:border-white/5 transition-colors hover:bg-[#f8fafc]/50 dark:hover:bg-white/5 ${className}`}
+            className={`border-b border-border last:border-b-0 dark:border-white/5 transition-colors hover:bg-[#f8fafc]/50 dark:hover:bg-white/5 ${className}`}
             {...props}
         />
     ),

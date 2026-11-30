@@ -10,6 +10,7 @@
 | Visual Studio Build Tools | 2022, "Desktop development with C++" | Includes the Windows 10/11 SDK and MSVC v143 |
 | WebView2 Runtime | Evergreen | Present on current Windows; the installer also bundles a bootstrapper |
 | NSIS | fetched by Tauri | No manual install; Tauri downloads the tooling on the first bundle |
+| Microsoft Edge | preinstalled | `npm run e2e` uses the Edge channel; no Playwright browser download |
 
 The Rust toolchain needs `rustfmt` and `clippy` for the checks:
 
@@ -35,6 +36,7 @@ npm run format:check
 npm run lint
 npm run typecheck
 npm test
+npm run e2e
 npm run build
 
 cargo fmt --manifest-path src-tauri/Cargo.toml -- --check
@@ -56,8 +58,8 @@ npm run tauri build
 Output:
 
 ```
-src-tauri/target/release/bundle/nsis/KMAruda LAPS_2.2.0_x64-setup.exe
-src-tauri/target/release/bundle/msi/KMAruda LAPS_2.2.0_x64_ru-RU.msi
+src-tauri/target/release/bundle/nsis/KMAruda LAPS_2.3.0_x64-setup.exe
+src-tauri/target/release/bundle/msi/KMAruda LAPS_2.3.0_x64_ru-RU.msi
 ```
 
 The MSI is built by WiX 3.14. On a workstation whose `%TEMP%` contains
@@ -84,8 +86,16 @@ $env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD = "..."
 Alternatively configure `bundle.windows.certificateThumbprint` and
 `bundle.windows.digestAlgorithm` in `src-tauri/tauri.conf.json` for a
 certificate installed in the user store. Keep the private key out of the
-repository and CI logs. The release workflow publishes the unsigned installer
-and its SHA-256; add signing there once a certificate is available.
+repository and CI logs. The bundled `scripts/sign-windows.ps1` signs the latest
+NSIS installer with `signtool`:
+
+```powershell
+$env:CODE_SIGN_CERT_SHA1 = "<certificate thumbprint>"
+npm run sign:windows
+```
+
+The release workflow currently publishes the unsigned installer and its
+SHA-256; add the signing step there once a certificate is available.
 
 ## CI artifacts
 

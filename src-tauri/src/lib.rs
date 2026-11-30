@@ -11,11 +11,14 @@ mod services;
 mod state;
 mod window_state;
 
+use std::path::PathBuf;
+use std::sync::OnceLock;
 use std::time::Duration;
 
 use tauri::{AppHandle, Manager};
 use time::macros::format_description;
 use tracing::{info, warn};
+use tracing_appender::non_blocking::WorkerGuard;
 use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt, EnvFilter};
 
 use state::AppState;
@@ -54,14 +57,18 @@ pub fn run() {
         }))
         .plugin(tauri_plugin_opener::init())
         .setup(|app| {
+            // Сначала данные и миграция 2.x: файловый лог создаёт каталог
+            // `%APPDATA%\KMAruda LAPS\logs`, и если сделать это раньше,
+            // `resolve_config_dir` примет новый каталог за существующий
+            // и пропустит перенос настроек прошлой версии.
+            let state = AppState::init(app.handle())?;
+            app.manage(state);
+
             init_tracing();
             info!(
                 version = env!("CARGO_PKG_VERSION"),
                 "запуск KMAruda LAPS (native LDAP)"
             );
-
-            let state = AppState::init(app.handle())?;
-            app.manage(state);
 
             window_state::restore(app.handle());
             sanitize_main_window_size(app);
@@ -73,6 +80,10 @@ pub fn run() {
         })
         .on_window_event(|window, event| {
             if matches!(event, tauri::WindowEvent::CloseRequested { .. }) {
+                if let Some(state) = window.try_state::<AppState>() {
+                    state.audit.flush();
+                    commands::system::clear_clipboard_if_secret(&state);
+                }
                 window_state::save(window);
             }
         })
@@ -92,6 +103,7 @@ pub fn run() {
             commands::system::open_external,
             commands::system::write_clipboard_text,
             commands::system::clear_clipboard_if_equals,
+            commands::system::collect_diagnostics,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
@@ -121,27 +133,49 @@ impl tracing_subscriber::fmt::time::FormatTime for LocalTimer {
 /// Подписчик логов: консоль и файл без ANSI-эскейпов (журнал читают и в
 /// перенаправленном файле вида `kmaruda-laps.exe > log.txt`, где эскейпы -
 /// мусор); модуль-источник пишется только в отладочной сборке.
+static LOG_GUARD: OnceLock<WorkerGuard> = OnceLock::new();
+
 fn init_tracing() {
     let default_filter = if cfg!(debug_assertions) {
         "app_lib=debug,info"
     } else {
         "info"
     };
+    let filter =
+        EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new(default_filter));
+
+    let log_dir = std::env::var_os("APPDATA")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join("KMAruda LAPS")
+        .join("logs");
+    let _ = std::fs::create_dir_all(&log_dir);
+    let appender = tracing_appender::rolling::daily(&log_dir, "app.log");
+    let (file_writer, guard) = tracing_appender::non_blocking(appender);
+    let _ = LOG_GUARD.set(guard);
+
     tracing_subscriber::registry()
-        .with(EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new(default_filter)))
+        .with(filter)
         .with(
             tracing_subscriber::fmt::layer()
                 .with_timer(LocalTimer)
                 .with_ansi(false)
                 .with_target(cfg!(debug_assertions)),
         )
+        .with(
+            tracing_subscriber::fmt::layer()
+                .with_writer(file_writer)
+                .with_timer(LocalTimer)
+                .with_ansi(false)
+                .with_target(true),
+        )
         .init();
 }
 
 /// Минимальный и стандартный размеры главного окна (логические пиксели).
 /// Держим синхронно с `minWidth/minHeight` и `width/height` в tauri.conf.json.
-pub(crate) const MIN_WINDOW_WIDTH: u32 = 900;
-pub(crate) const MIN_WINDOW_HEIGHT: u32 = 680;
+const MIN_WINDOW_WIDTH: u32 = 900;
+const MIN_WINDOW_HEIGHT: u32 = 680;
 const DEFAULT_WINDOW_WIDTH: u32 = 980;
 const DEFAULT_WINDOW_HEIGHT: u32 = 720;
 

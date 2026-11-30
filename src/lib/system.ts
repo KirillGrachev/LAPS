@@ -9,10 +9,7 @@
 import { tauriInvoke } from './ipc';
 
 export const system = {
-    isTauri: () => {
-        /** @ts-expect-error __TAURI_INTERNALS__ появляется только в Tauri-хосте */
-        return typeof window !== 'undefined' && !!(window.__TAURI_INTERNALS__ || window.__TAURI__);
-    },
+    isTauri: () => typeof window !== 'undefined' && Boolean(window.__TAURI_INTERNALS__ || window.__TAURI__),
 
     /** Показать главное окно (вызывается фронтендом после гидрации). */
     showMainWindow: async () => {
@@ -80,5 +77,13 @@ export const system = {
         if (system.isTauri()) {
             await tauriInvoke('open_audit_folder');
         }
+    },
+
+    /** Собирает папку с логами и конфигом для поддержки. */
+    collectDiagnostics: async () => {
+        if (system.isTauri()) {
+            return tauriInvoke<string>('collect_diagnostics');
+        }
+        return '';
     },
 };

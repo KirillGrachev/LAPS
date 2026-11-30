@@ -1,7 +1,7 @@
 /// <reference types="vite/client" />
 import type { IpcError } from '../types';
 import { system } from './system';
-import { mockInvoke, mockResetSession } from './mockIpc';
+import { mockInvoke, mockResetSession, setMockTestMode } from './mockIpc';
 
 /**
  * Универсальный адаптер команд Tauri IPC.
@@ -21,13 +21,21 @@ import { mockInvoke, mockResetSession } from './mockIpc';
  * конфигурация (иначе флаг не сохранить), окружение и открытие внешних
  * ссылок. Журнал и файловая папка в тестовом режиме - демонстрационные.
  */
-const ALWAYS_REAL = new Set(['load_config', 'save_config', 'app_environment', 'open_external', 'open_audit_folder']);
+const ALWAYS_REAL = new Set([
+    'load_config',
+    'save_config',
+    'app_environment',
+    'open_external',
+    'open_audit_folder',
+    'collect_diagnostics',
+]);
 
 /** Активен ли тестовый режим; синхронизируется из конфигурации. */
 let testModeActive = false;
 
 export function setTestModeActive(value: boolean): void {
     testModeActive = value;
+    setMockTestMode(value);
 }
 
 export function isTestModeActive(): boolean {
@@ -68,7 +76,7 @@ export async function dropAllSessions(): Promise<void> {
             const { invoke } = await import('@tauri-apps/api/core');
             await invoke('logout');
         } catch {
-            // Сессии уже нет или бэкенд недоступен - сбрасывать нечего.
+            // Бэкенд мог уже завершиться; локальную сессию всё равно сбрасываем.
         }
     }
 }

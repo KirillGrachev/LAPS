@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Minus, Menu, Square, X } from 'lucide-react';
+import { Minus, Menu, Square, X } from '../ui/icons';
 import { system } from '../../lib/system';
 import { useTranslation } from '../../i18n/index.tsx';
 

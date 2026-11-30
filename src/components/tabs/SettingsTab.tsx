@@ -1,20 +1,36 @@
 import { useEffect, useRef, useState } from 'react';
 import { toast } from 'sonner';
-import { ChevronRight, ShieldAlert } from 'lucide-react';
+import { ArrowRight, ShieldAlert } from '../ui/icons';
 import { PageLayout } from '../ui/PageLayout';
 import { Input } from '../ui/Input';
 import { Button } from '../ui/Button';
 import { Select } from '../ui/Select';
-import { Switch } from '../ui/Switch';
+import { SWITCH_ANIMATION_MS, Switch } from '../ui/Switch';
 import { useTheme } from '../../context/ThemeContext';
+import { InterfaceSettings } from './InterfaceSettings';
 import { useConfig } from '../../context/ConfigContext';
 import { useSession } from '../../context/SessionContext';
 import { useTranslation } from '../../i18n/index.tsx';
 import { tauriInvoke, toIpcError, dropAllSessions } from '../../lib/ipc';
 import { system } from '../../lib/system';
-import type { ConnectionTest, SaveConfigRequest, Theme } from '../../types';
+import type { AppConfig, ConnectionTest, SaveConfigRequest } from '../../types';
 
 const CLIPBOARD_OPTIONS = [0, 15, 30, 60, 120];
+
+/** Поля, которые реально сохраняются; schemaVersion в запрос не входит. */
+function toSaveRequest(config: AppConfig): SaveConfigRequest {
+    return {
+        theme: config.theme,
+        language: config.language,
+        ldapUrl: config.ldapUrl,
+        baseDn: config.baseDn,
+        useStartTls: config.useStartTls,
+        allowInvalidTls: config.allowInvalidTls,
+        auditEnabled: config.auditEnabled,
+        clipboardClearSeconds: config.clipboardClearSeconds,
+        testMode: config.testMode,
+    };
+}
 
 type SettingsView = 'menu' | 'ad' | 'security' | 'interface';
 
@@ -27,7 +43,7 @@ function MenuRow({ title, onClick }: { title: string; onClick: () => void }) {
             className="w-full flex items-center gap-4 rounded-2xl border border-border bg-surface px-4 py-4 hover:bg-surface-hover transition-all duration-300 text-left shadow-sm"
         >
             <span className="flex-1 text-ui-md font-bold text-foreground truncate">{title}</span>
-            <ChevronRight size={16} className="text-muted-foreground/50 shrink-0" />
+            <ArrowRight size={20} className="text-muted-foreground/50 shrink-0" />
         </button>
     );
 }
@@ -59,12 +75,12 @@ function ToggleRow({
                     htmlFor={id}
                     className="flex items-center gap-1.5 text-ui-label text-foreground font-bold cursor-pointer select-none leading-snug"
                 >
-                    {alert && <ShieldAlert size={14} className="text-amber-500 shrink-0" />}
+                    {alert && <ShieldAlert size={18} className="text-amber-500 shrink-0" />}
                     {label}
                 </label>
                 {hint && <span className="text-ui-xs text-muted-foreground font-medium leading-snug">{hint}</span>}
             </div>
-            <div className="pt-0.5">
+            <div>
                 <Switch id={id} checked={checked} onChange={onChange} disabled={disabled} tone={tone} />
             </div>
         </div>
@@ -75,11 +91,11 @@ function ToggleRow({
 function Field({ id, label, hint, children }: { id: string; label: string; hint?: string; children: React.ReactNode }) {
     return (
         <div className="flex flex-col gap-1.5 w-full">
-            <label htmlFor={id} className="text-[13px] font-bold text-muted-foreground uppercase ml-1">
+            <label htmlFor={id} className="text-ui-field-label font-bold text-muted-foreground uppercase ml-1">
                 {label}
             </label>
             {children}
-            {hint && <span className="text-[13px] text-muted-foreground ml-1 leading-snug">{hint}</span>}
+            {hint && <span className="text-ui-field-label text-muted-foreground ml-1 leading-snug">{hint}</span>}
         </div>
     );
 }
@@ -100,18 +116,17 @@ interface SettingsTabProps {
  * от верха без артефактов.
  */
 export function SettingsTab({ preAuth = false, onBackToLogin }: SettingsTabProps) {
-    const { theme } = useTheme();
+    const { previewTheme } = useTheme();
     const { config, saveConfig } = useConfig();
     const { requireReauth } = useSession();
     const { t, language, setLanguage } = useTranslation();
 
     const [view, setView] = useState<SettingsView>('menu');
-    const [draft, setDraft] = useState<SaveConfigRequest>({ ...config });
+    const [draft, setDraft] = useState<SaveConfigRequest>(() => toSaveRequest(config));
     const [dirty, setDirty] = useState(false);
     const [isTesting, setIsTesting] = useState(false);
     const [testResult, setTestResult] = useState<ConnectionTest | null>(null);
     const [testError, setTestError] = useState<string | null>(null);
-    const [autoSavedAt, setAutoSavedAt] = useState<number | null>(null);
     const [testModeBusy, setTestModeBusy] = useState(false);
     /** Черновик на момент завершения save: отличает «сохранено всё» от «печатали дальше». */
     const draftRef = useRef<SaveConfigRequest>(draft);
@@ -123,7 +138,7 @@ export function SettingsTab({ preAuth = false, onBackToLogin }: SettingsTabProps
     // Внешнее изменение конфигурации принимаем, только если в черновике нет
     // несохранённых правок: иначе ответ save затирал новые символы.
     useEffect(() => {
-        if (!dirty) setDraft({ ...config });
+        if (!dirty) setDraft(toSaveRequest(config));
     }, [config, dirty]);
 
     const patch = (partial: Partial<SaveConfigRequest>) => {
@@ -139,7 +154,7 @@ export function SettingsTab({ preAuth = false, onBackToLogin }: SettingsTabProps
 
     useEffect(() => {
         if (!dirty) return;
-        if (JSON.stringify(draft) === JSON.stringify(config)) {
+        if (JSON.stringify(draft) === JSON.stringify(toSaveRequest(config))) {
             setDirty(false);
             return;
         }
@@ -147,9 +162,8 @@ export function SettingsTab({ preAuth = false, onBackToLogin }: SettingsTabProps
         const timer = window.setTimeout(async () => {
             const saved = await saveConfig(draft, { silent: true });
             if (!saved) return;
-            setAutoSavedAt(Date.now());
             // Пока шёл save, пользователь мог продолжить печатать.
-            if (JSON.stringify(draftRef.current) === JSON.stringify(saved)) {
+            if (JSON.stringify(draftRef.current) === JSON.stringify(toSaveRequest(saved))) {
                 setDirty(false);
             }
         }, 600);
@@ -174,7 +188,7 @@ export function SettingsTab({ preAuth = false, onBackToLogin }: SettingsTabProps
         }
         // Даём ручке переключателя доиграть, иначе экран входа появляется
         // в тот же кадр и движение выглядит резким.
-        await new Promise((resolve) => window.setTimeout(resolve, 220));
+        await new Promise((resolve) => window.setTimeout(resolve, SWITCH_ANIMATION_MS));
         await dropAllSessions();
         requireReauth();
     };
@@ -185,14 +199,21 @@ export function SettingsTab({ preAuth = false, onBackToLogin }: SettingsTabProps
         setTestError(null);
         try {
             // Проверка должна идти по текущим полям, а не по прошлому config.json.
-            const saved = await saveConfig({ ...draftRef.current }, { silent: true });
+            const saved = await saveConfig(draftRef.current, { silent: true });
             if (!saved) {
                 setTestError(t('settings.saveError'));
                 return;
             }
-            setDirty(false);
+            if (JSON.stringify(draftRef.current) === JSON.stringify(toSaveRequest(saved))) {
+                setDirty(false);
+            }
             const result = await tauriInvoke<ConnectionTest>('test_ldap_connection');
             setTestResult(result);
+            // rootDSE знает корень домена: если Base DN пуст, заполняем его сразу,
+            // без отдельной непонятной кнопки-подсказки.
+            if (!draftRef.current.baseDn.trim() && result.defaultNamingContext) {
+                patch({ baseDn: result.defaultNamingContext });
+            }
         } catch (err) {
             setTestError(toIpcError(err).message);
         } finally {
@@ -207,12 +228,6 @@ export function SettingsTab({ preAuth = false, onBackToLogin }: SettingsTabProps
               ? t('settings.ad.authModeAccount')
               : t('settings.ad.authModeAnonymous');
 
-    const themeButtons: { value: Theme; label: string }[] = [
-        { value: 'light', label: t('settings.interface.themes.light') },
-        { value: 'dark', label: t('settings.interface.themes.dark') },
-        { value: 'system', label: t('settings.interface.themes.system') },
-    ];
-
     const viewTitles: Record<SettingsView, string> = {
         menu: t('settings.title'),
         ad: t('settings.ad.title'),
@@ -226,13 +241,6 @@ export function SettingsTab({ preAuth = false, onBackToLogin }: SettingsTabProps
             title={viewTitles[view]}
             onBack={view !== 'menu' ? () => setView('menu') : preAuth ? onBackToLogin : undefined}
             backLabel={view !== 'menu' ? t('settings.back') : t('auth.title')}
-            rightElement={
-                autoSavedAt ? (
-                    <span className="text-ui-xs font-black text-emerald-600 dark:text-emerald-400 uppercase tracking-tight normal-case">
-                        {t('settings.ad.autoSaved')}
-                    </span>
-                ) : undefined
-            }
             contentClassName="overflow-y-auto scrollbar-hide p-4 sm:p-6"
         >
             <div className="shrink-0 w-full max-w-[600px] mx-auto my-auto flex flex-col gap-5 py-6">
@@ -339,15 +347,6 @@ export function SettingsTab({ preAuth = false, onBackToLogin }: SettingsTabProps
                                             {', '}
                                             {authModeLabel(testResult.authMode)}
                                         </span>
-                                        {testResult.defaultNamingContext && !draft.baseDn && (
-                                            <button
-                                                type="button"
-                                                onClick={() => patch({ baseDn: testResult.defaultNamingContext ?? '' })}
-                                                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-primary/10 text-primary text-ui-xs font-black hover:bg-primary/15 transition-colors"
-                                            >
-                                                {t('settings.ad.useAsBaseDnBtn')}: {testResult.defaultNamingContext}
-                                            </button>
-                                        )}
                                     </div>
                                 )}
                             </div>
@@ -391,7 +390,7 @@ export function SettingsTab({ preAuth = false, onBackToLogin }: SettingsTabProps
                             />
                         </div>
 
-                        <div className="w-full flex justify-center pt-3 border-t border-border/60">
+                        <div className="w-full flex flex-wrap justify-center gap-2 pt-3 border-t border-border/60">
                             <button
                                 type="button"
                                 onClick={() => {
@@ -399,68 +398,46 @@ export function SettingsTab({ preAuth = false, onBackToLogin }: SettingsTabProps
                                         toast.error(toIpcError(err).message, { id: 'audit-folder-error' });
                                     });
                                 }}
-                                className="inline-flex items-center gap-2 px-4 py-2 text-ui-xs font-bold uppercase tracking-tight text-muted-foreground hover:text-primary transition-colors bg-[#e6ebf2] dark:bg-white/[0.08] rounded-lg"
+                                className="inline-flex items-center gap-2 px-4 py-2 text-ui-xs font-bold uppercase tracking-tight text-muted-foreground hover:text-primary transition-colors bg-input rounded-lg"
                             >
                                 {t('settings.security.openAuditFolderBtn')}
+                            </button>
+                            <button
+                                type="button"
+                                onClick={() => {
+                                    void system
+                                        .collectDiagnostics()
+                                        .then((path) => {
+                                            if (path)
+                                                toast.success(t('settings.security.diagnosticsSaved'), {
+                                                    id: 'diagnostics',
+                                                });
+                                        })
+                                        .catch((err) => {
+                                            toast.error(toIpcError(err).message, { id: 'diagnostics-error' });
+                                        });
+                                }}
+                                className="inline-flex items-center gap-2 px-4 py-2 text-ui-xs font-bold uppercase tracking-tight text-muted-foreground hover:text-primary transition-colors bg-input rounded-lg"
+                            >
+                                {t('settings.security.diagnosticsBtn')}
                             </button>
                         </div>
                     </div>
                 )}
 
                 {view === 'interface' && (
-                    <div className="flex flex-col gap-5 bg-surface rounded-2xl p-6">
-                        <div className="flex flex-col gap-3">
-                            <span className="text-ui-label font-black text-muted-foreground uppercase tracking-tight">
-                                {t('settings.interface.themeLabel')}
-                            </span>
-                            <div className="flex items-center justify-center gap-3">
-                                {themeButtons.map(({ value, label }) => (
-                                    <button
-                                        key={value}
-                                        type="button"
-                                        onClick={() => patch({ theme: value })}
-                                        className={`w-[92px] p-3 rounded-xl flex flex-col items-center gap-2 transition-all duration-300 border-none ${
-                                            theme === value
-                                                ? 'bg-primary text-primary-foreground scale-105'
-                                                : 'bg-[#e6ebf2] dark:bg-white/[0.08] text-muted-foreground hover:bg-[#dde4ed] dark:hover:bg-white/[0.13]'
-                                        }`}
-                                    >
-                                        <span className="text-ui-caption font-bold uppercase tracking-tight">
-                                            {label}
-                                        </span>
-                                    </button>
-                                ))}
-                            </div>
-                        </div>
-
-                        <div className="flex flex-col gap-3 pt-3 border-t border-border/60">
-                            <span className="text-ui-label font-black text-muted-foreground uppercase tracking-tight">
-                                {t('settings.interface.languageLabel')}
-                            </span>
-                            <div className="flex items-center justify-center gap-3">
-                                {(['ru', 'en'] as const).map((lang) => (
-                                    <button
-                                        key={lang}
-                                        type="button"
-                                        onClick={() => {
-                                            void setLanguage(lang);
-                                            patch({ language: lang });
-                                        }}
-                                        className={`w-[92px] p-3 rounded-xl flex flex-col items-center gap-1.5 transition-all duration-300 border-none ${
-                                            language === lang
-                                                ? 'bg-primary text-primary-foreground scale-105'
-                                                : 'bg-[#e6ebf2] dark:bg-white/[0.08] text-muted-foreground hover:bg-[#dde4ed] dark:hover:bg-white/[0.13]'
-                                        }`}
-                                    >
-                                        <span className="text-ui-base font-black">{lang.toUpperCase()}</span>
-                                        <span className="text-ui-caption font-bold uppercase tracking-tight">
-                                            {t(`settings.interface.${lang}`)}
-                                        </span>
-                                    </button>
-                                ))}
-                            </div>
-                        </div>
-                    </div>
+                    <InterfaceSettings
+                        theme={draft.theme}
+                        language={language}
+                        onTheme={(value) => {
+                            previewTheme(value);
+                            patch({ theme: value });
+                        }}
+                        onLanguage={(value) => {
+                            void setLanguage(value);
+                            patch({ language: value });
+                        }}
+                    />
                 )}
             </div>
         </PageLayout>

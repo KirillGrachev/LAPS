@@ -15,6 +15,8 @@ export type Language = 'ru' | 'en';
 
 /** Конфигурация приложения (ответ `load_config` / `save_config`). */
 export interface AppConfig {
+    /** Версия схемы config.json. */
+    schemaVersion: number;
     theme: Theme;
     language: Language;
     /** Адрес контроллера домена: `ldap://dc1.company.ru` / `ldaps://...`. */
@@ -32,7 +34,7 @@ export interface AppConfig {
 }
 
 /** Данные для `save_config`: тот же конфиг без серверных вычисляемых полей. */
-export type SaveConfigRequest = AppConfig;
+export type SaveConfigRequest = Omit<AppConfig, 'schemaVersion'>;
 
 /** Вариант хранения пароля LAPS (сериализация `LapsFlavor`). */
 export type LapsFlavor = 'legacy' | 'windowsPlain' | 'windowsEncrypted' | 'none';

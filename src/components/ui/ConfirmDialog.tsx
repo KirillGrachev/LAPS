@@ -1,5 +1,5 @@
-import { ReactNode } from 'react';
-import { X, AlertTriangle } from 'lucide-react';
+import { ReactNode, useEffect, useId, useRef } from 'react';
+import { X, AlertTriangle } from './icons';
 import { motion, AnimatePresence } from 'motion/react';
 import { Button } from './Button';
 
@@ -31,6 +31,46 @@ export function ConfirmDialog({
     danger = false,
     busy = false,
 }: ConfirmDialogProps) {
+    const dialogRef = useRef<HTMLDivElement>(null);
+    const titleId = useId();
+    const descriptionId = useId();
+
+    useEffect(() => {
+        if (!open) return;
+        const previous = document.activeElement as HTMLElement | null;
+        const dialog = dialogRef.current;
+        const focusables = () =>
+            Array.from(
+                dialog?.querySelectorAll<HTMLElement>(
+                    'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+                ) ?? [],
+            );
+        focusables()[0]?.focus();
+        const onKeyDown = (event: KeyboardEvent) => {
+            if (event.key === 'Escape' && !busy) {
+                event.preventDefault();
+                onCancel();
+            } else if (event.key === 'Tab') {
+                const items = focusables();
+                if (items.length === 0) return;
+                const first = items[0];
+                const last = items[items.length - 1];
+                if (event.shiftKey && document.activeElement === first) {
+                    event.preventDefault();
+                    last.focus();
+                } else if (!event.shiftKey && document.activeElement === last) {
+                    event.preventDefault();
+                    first.focus();
+                }
+            }
+        };
+        document.addEventListener('keydown', onKeyDown);
+        return () => {
+            document.removeEventListener('keydown', onKeyDown);
+            previous?.focus();
+        };
+    }, [busy, onCancel, open]);
+
     return (
         <AnimatePresence>
             {open && (
@@ -43,6 +83,12 @@ export function ConfirmDialog({
                     onClick={busy ? undefined : onCancel}
                 >
                     <motion.div
+                        ref={dialogRef}
+                        role="dialog"
+                        aria-modal="true"
+                        aria-labelledby={titleId}
+                        aria-describedby={descriptionId}
+                        tabIndex={-1}
                         initial={{ opacity: 0, scale: 0.96, y: 8 }}
                         animate={{ opacity: 1, scale: 1, y: 0 }}
                         exit={{ opacity: 0, scale: 0.97, y: 6 }}
@@ -57,7 +103,9 @@ export function ConfirmDialog({
                                         <AlertTriangle size={16} className="text-red-500" />
                                     </div>
                                 )}
-                                <h3 className="text-ui-lg font-bold text-foreground tracking-tight">{title}</h3>
+                                <h3 id={titleId} className="text-ui-lg font-bold text-foreground tracking-tight">
+                                    {title}
+                                </h3>
                             </div>
                             <button
                                 onClick={onCancel}
@@ -69,7 +117,12 @@ export function ConfirmDialog({
                             </button>
                         </div>
 
-                        <div className="text-ui-base leading-relaxed text-muted-foreground font-medium">{message}</div>
+                        <div
+                            id={descriptionId}
+                            className="text-ui-base leading-relaxed text-muted-foreground font-medium"
+                        >
+                            {message}
+                        </div>
 
                         <div className="flex justify-end gap-3 mt-1">
                             <Button

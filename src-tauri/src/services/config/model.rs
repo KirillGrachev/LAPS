@@ -21,6 +21,13 @@ const fn default_clipboard_clear() -> u32 {
     30
 }
 
+/// Текущая версия схемы config.json.
+pub const CONFIG_SCHEMA_VERSION: u32 = 1;
+
+const fn default_schema_version() -> u32 {
+    CONFIG_SCHEMA_VERSION
+}
+
 /// Конфигурация приложения (одна организация / один домен).
 ///
 /// Эта структура одновременно описывает контракт фронтенда. Учётных
@@ -28,6 +35,9 @@ const fn default_clipboard_clear() -> u32 {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppConfig {
+    /// Версия схемы конфигурации для будущих миграций.
+    #[serde(default = "default_schema_version")]
+    pub schema_version: u32,
     /// Тема интерфейса: `light` | `dark` | `system`.
     #[serde(default = "default_theme")]
     pub theme: String,
@@ -69,6 +79,7 @@ pub struct AppConfig {
 impl Default for AppConfig {
     fn default() -> Self {
         Self {
+            schema_version: CONFIG_SCHEMA_VERSION,
             theme: default_theme(),
             language: default_language(),
             ldap_url: String::new(),

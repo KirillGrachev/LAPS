@@ -104,6 +104,9 @@ export const en = {
         emptyText: 'Password operations will appear here',
         loadMoreBtn: 'More',
         shownOf: 'Showing {{shown}} of {{total}}',
+        pageOf: 'Page {{page}} of {{pages}}',
+        pagePrev: 'Previous',
+        pageNext: 'Next',
         columns: {
             time: 'Time',
             actor: 'User',
@@ -148,9 +151,8 @@ export const en = {
             baseDnPlaceholder: 'e.g. DC=company,DC=ru',
             baseDnHint: 'Can be left empty',
             invalidTlsLabel: 'Do not verify the server certificate',
-            invalidTlsHint: 'For internal certificates',
+            invalidTlsHint: 'For internal certificates, reduces connection security',
 
-            autoSaved: 'Saved automatically',
             authModeIntegrated: 'Current Windows account',
             authModeAccount: 'Sign-in account',
             authModeAnonymous: 'Not signed in',
@@ -158,7 +160,6 @@ export const en = {
             testingBtn: 'Testing…',
             testOkTitle: 'Connection successful',
             testOkText: 'Connected in {{ms}} ms, {{server}}',
-            useAsBaseDnBtn: 'Use as Base DN',
             testFailedTitle: 'Connection failed',
         },
         security: {
@@ -169,6 +170,8 @@ export const en = {
             clipboardOff: 'Do not clear',
             clipboardSeconds: '{{seconds}} seconds',
             openAuditFolderBtn: 'Log folder',
+            diagnosticsBtn: 'Collect diagnostics',
+            diagnosticsSaved: 'Diagnostics collected',
         },
         interface: {
             title: 'Interface settings',

@@ -72,8 +72,10 @@ root. Keep the sign-in account separate from the engineer's day-to-day account.
 | Item | Path |
 | --- | --- |
 | Configuration | `%APPDATA%\KMAruda LAPS\config.json` |
-| Audit journal | `%APPDATA%\KMAruda LAPS\audit.log` |
-| Archived journals | `%APPDATA%\KMAruda LAPS\audit-*.log.gz` (14 kept) |
+| Audit journal | `%APPDATA%\KMAruda LAPS\logs\audit.log` |
+| Archived journals | `%APPDATA%\KMAruda LAPS\logs\audit-*.log.gz` (14 kept) |
+| Application log | `%APPDATA%\KMAruda LAPS\logs\app.log.YYYY-MM-DD` (daily) |
+| Diagnostics bundle | `%APPDATA%\KMAruda LAPS\diagnostics-*\` |
 | Window state | `%APPDATA%\KMAruda LAPS\window.json` |
 
 The configuration contains no secrets. The audit journal contains computer
@@ -82,7 +84,9 @@ accordingly.
 
 2.2 migrates the 2.1 data directory (`%APPDATA%\com.kmaruda.laps`) to
 `%APPDATA%\KMAruda LAPS` once on first launch: the directory is renamed, or
-copied into a staging directory and renamed when the volumes differ.
+copied into a staging directory and renamed when the volumes differ. 2.3 moves
+existing `audit.log` and its gzip archives into `logs\` on first launch; the
+configuration is upgraded in place with `schemaVersion`.
 
 ## Upgrading from 1.x
 

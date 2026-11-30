@@ -13,7 +13,7 @@
 
 use time::format_description::well_known::Rfc3339;
 use time::macros::format_description;
-use time::{OffsetDateTime, PrimitiveDateTime, UtcOffset};
+use time::{Duration, OffsetDateTime, PrimitiveDateTime, UtcOffset};
 
 /// Разница между эпохой FILETIME (1601-01-01) и Unix-эпохой в 100-нс интервалах
 /// (11 644 473 600 секунд × 10⁷).
@@ -90,41 +90,41 @@ pub fn parse_local_naive_to_filetime(raw: &str) -> Option<i64> {
     })
     .ok()?;
 
-    // Смещение подбирается вокруг предполагаемого момента: `local_offset_at`
-    // принимает UTC-инстант, а не гражданское время. Несуществующее время
-    // (переход на летнее время) и неоднозначное (обратный переход)
-    // отклоняются, как раньше делал `chrono::Local::from_local_datetime`.
-    let local = local_datetime_to_utc(naive)?;
-    Some(utc_to_filetime(local))
-}
-
-/// Наивный локальный момент -> UTC-момент с проверкой смещения.
-fn local_datetime_to_utc(naive: PrimitiveDateTime) -> Option<OffsetDateTime> {
-    let base = naive.assume_utc().unix_timestamp();
-    let mut resolved: Option<OffsetDateTime> = None;
-    for delta in [0_i64, -3600, 3600, -7200, 7200] {
-        let Ok(instant) = OffsetDateTime::from_unix_timestamp(base + delta) else {
-            continue;
-        };
-        let Ok(offset) = UtcOffset::local_offset_at(instant) else {
-            continue;
-        };
-        let candidate = naive.assume_offset(offset);
-        let Ok(roundtrip) = UtcOffset::local_offset_at(candidate.to_offset(UtcOffset::UTC)) else {
-            continue;
-        };
-        if roundtrip != offset {
-            continue;
-        }
-        match resolved {
-            None => resolved = Some(candidate),
-            Some(existing) if existing == candidate => {}
-            // Два разных смещения дают один гражданский момент: время
-            // неоднозначно, записывать произвольное нельзя.
-            Some(_) => return None,
+    // Проверяем смещения вокруг момента, а не только «наивный UTC»: иначе
+    // на переходе летнего времени можно получить сдвиг на час.
+    let probe = naive.assume_utc();
+    let mut offsets = Vec::new();
+    for delta in [-Duration::hours(1), Duration::ZERO, Duration::hours(1)] {
+        if let Ok(offset) = UtcOffset::local_offset_at(probe + delta) {
+            offsets.push(offset);
+            for shift in [-3600, 3600] {
+                if let Ok(shifted) = UtcOffset::from_whole_seconds(offset.whole_seconds() + shift) {
+                    offsets.push(shifted);
+                }
+            }
         }
     }
-    resolved
+    offsets.sort_by_key(|offset| offset.whole_seconds());
+    offsets.dedup();
+
+    let mut candidates = Vec::new();
+    for offset in offsets {
+        let instant = naive.assume_offset(offset);
+        let Ok(actual) = UtcOffset::local_offset_at(instant) else {
+            continue;
+        };
+        if actual != offset {
+            continue;
+        }
+        let local = instant.to_offset(actual);
+        if local.date() == naive.date() && local.time() == naive.time() {
+            candidates.push(instant);
+        }
+    }
+    candidates.sort_unstable();
+    candidates.dedup();
+    // 0 - несуществующее время, 2 - неоднозначное: оба случая отклоняем.
+    (candidates.len() == 1).then(|| utc_to_filetime(candidates[0]))
 }
 
 /// FILETIME -> RFC 3339 в локальном часовом поясе (контракт фронтенда).

@@ -54,11 +54,12 @@ include it in a bug report.
 
 ## Logs
 
-- Application log: run the app from a console (`KMAruda LAPS.exe`) or check the
-  output captured by your deployment tool. The default filter is `info`; set
-  `RUST_LOG=app_lib=debug` for details. Passwords are never logged.
+- Application log: `%APPDATA%\KMAruda LAPS\logs\app.log.YYYY-MM-DD` (daily file), and
+  the console when the app is started from a terminal. The default filter is
+  `info`; set `RUST_LOG=app_lib=debug` for details. Passwords are never logged.
 - Audit journal: Settings → Security → "Log folder", or
-  `%APPDATA%\KMAruda LAPS\audit.log`.
+  `%APPDATA%\KMAruda LAPS\logs\audit.log`. The diagnostics button copies it
+  together with the application log and configuration into a bundle.
 
 ## Build failures
 

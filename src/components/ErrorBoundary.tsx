@@ -1,5 +1,5 @@
 import React, { ErrorInfo, ReactNode } from 'react';
-import { AlertTriangle } from 'lucide-react';
+import { AlertTriangle } from './ui/icons';
 import { t } from '../i18n/index.tsx';
 
 interface Props {
@@ -49,7 +49,7 @@ export class ErrorBoundary extends React.Component<Props, State> {
                             url.searchParams.set('retry', Date.now().toString());
                             window.location.href = url.toString();
                         }}
-                        className="bg-primary hover:bg-primary-hover text-primary-foreground px-8 py-3 rounded-lg font-bold transition-colors shadow-lg uppercase tracking-tight text-ui-sm"
+                        className="inline-flex h-[46px] min-w-[240px] items-center justify-center rounded-[10px] bg-primary px-6 text-[15px] font-semibold uppercase tracking-tight text-primary-foreground shadow-lg transition-colors hover:bg-primary-hover"
                     >
                         {t('errors.reload')}
                     </button>

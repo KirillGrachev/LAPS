@@ -21,9 +21,8 @@ export function useErrorHandler() {
             const key = `errors.${ipcError.code}`;
             const translated = t(key);
             if (translated !== key) {
-                return ipcError.details && ipcError.details !== ipcError.message
-                    ? `${translated} (${ipcError.details})`
-                    : translated;
+                // details приходят с бэкенда по-русски; в EN-локали их не подмешиваем.
+                return translated;
             }
         }
         return ipcError.message || t('errors.UNKNOWN');

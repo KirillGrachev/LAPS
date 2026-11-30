@@ -104,6 +104,9 @@ export const ru = {
         emptyText: 'Здесь появятся операции с паролями',
         loadMoreBtn: 'Ещё',
         shownOf: 'Показано {{shown}} из {{total}}',
+        pageOf: 'Страница {{page}} из {{pages}}',
+        pagePrev: 'Назад',
+        pageNext: 'Вперёд',
         columns: {
             time: 'Время',
             actor: 'Пользователь',
@@ -149,9 +152,8 @@ export const ru = {
             baseDnPlaceholder: 'Напр. DC=company,DC=ru',
             baseDnHint: 'Можно оставить пустым',
             invalidTlsLabel: 'Не проверять сертификат сервера',
-            invalidTlsHint: 'Для внутренних сертификатов',
+            invalidTlsHint: 'Для внутренних сертификатов, снижает защиту соединения',
 
-            autoSaved: 'Сохраняется автоматически',
             authModeIntegrated: 'Текущая учётная запись Windows',
             authModeAccount: 'Учётная запись из входа',
             authModeAnonymous: 'Без входа',
@@ -159,7 +161,6 @@ export const ru = {
             testingBtn: 'Проверка…',
             testOkTitle: 'Подключение успешно',
             testOkText: 'Подключено за {{ms}} мс, {{server}}',
-            useAsBaseDnBtn: 'Использовать как Base DN',
             testFailedTitle: 'Подключение не удалось',
         },
         security: {
@@ -170,6 +171,8 @@ export const ru = {
             clipboardOff: 'Не очищать',
             clipboardSeconds: '{{seconds}} секунд',
             openAuditFolderBtn: 'Папка журнала',
+            diagnosticsBtn: 'Собрать диагностику',
+            diagnosticsSaved: 'Диагностика собрана',
         },
         interface: {
             title: 'Настройки интерфейса',

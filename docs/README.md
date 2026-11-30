@@ -21,11 +21,11 @@
 ---
 
 > [!NOTE]
-> **Status: 2.2.0.** The native LDAP path, password rotation, audit journal and
-> encrypted Windows LAPS decryption are implemented and covered by unit tests.
-> Actual KDS decryption has not been verified against a live domain in CI:
-> run the checklist in [TESTING.md](TESTING.md) in your own domain
-> before rolling the build out.
+> **Status: 2.3.0.** The native LDAP path, password rotation, audit journal and
+> encrypted Windows LAPS decryption are implemented and covered by unit tests
+> and a browser end-to-end flow. Actual KDS decryption has not been verified
+> against a live domain in CI: run the checklist in [TESTING.md](TESTING.md) in
+> your own domain before rolling the build out.
 
 ## Why
 
@@ -59,6 +59,11 @@ by generating PowerShell scripts, which tripped SIEM rules, needed the
 - LDAPS or StartTLS, optional certificate verification bypass for internal CAs,
   with the choice recorded in the audit event.
 - Local audit journal with gzip rotation and cross-archive pagination.
+- PhoneBook-style SVG icon set, compact settings hub, instant theme preview and
+  a readable error screen instead of a blank WebView.
+- One-click diagnostics bundle: configuration, window state, application log
+  and audit journal, opened in Explorer for support.
+- Application log (`logs\app.log.YYYY-MM-DD`) rotated daily next to the audit journal.
 - Russian and English interface, light/dark/system themes, Montserrat typography.
 
 ## Requirements
@@ -85,9 +90,10 @@ ZIP runs without installation. The installer bundles the WebView2 bootstrapper
 and does not contain any PowerShell or `.ps1` payload; the only NSIS hook closes
 a running instance before an upgrade.
 
-Data lives in `%APPDATA%\KMAruda LAPS` (configuration, audit journal and window
-state). Settings and the audit journal from 2.1 are migrated automatically on
-the first launch of 2.2.
+Data lives in `%APPDATA%\KMAruda LAPS`: `config.json` and `window.json` in the
+root, the application and audit journals in `logs\`. Settings and the audit
+journal from 2.1/2.2 are migrated automatically on first launch; the
+configuration carries `schemaVersion` for future migrations.
 
 First run:
 
@@ -137,8 +143,8 @@ exact Win32/HRESULT diagnostic while expiration management keeps working.
 - The decrypted API buffer is zeroized before it is freed. The password is then
   held in IPC payloads, React state and the clipboard, which the app does not
   control. Clipboard access goes through Rust (`arboard`): the WebView never
-  reads arbitrary clipboard content, and the auto-clear compares the value in
-  the backend.
+  reads arbitrary clipboard content, auto-clear compares the value in the
+  backend, and a best-effort cleanup runs when the window closes.
 - Password fields never enter the audit journal; details carry the operation
   mode, error codes and diagnostics. The journal is local plain text, editable
   by a local administrator, and is not tamper-evident.
@@ -175,16 +181,19 @@ npm run build
 cargo fmt --manifest-path src-tauri/Cargo.toml -- --check
 cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets --locked -- -D warnings
 cargo test --manifest-path src-tauri/Cargo.toml --locked
+npm run e2e
 ```
 
-CI runs the same checks on Linux and Windows, plus the no-PowerShell policy
-scan, CodeQL, dependency review and OSV. Details: [TESTING.md](TESTING.md).
+CI runs the same checks on Linux and Windows, the Microsoft Edge end-to-end
+flow on Windows, plus the no-PowerShell policy scan, CodeQL, dependency review
+and OSV. Details: [TESTING.md](TESTING.md).
 
 ## Project layout
 
 | Path | Responsibility |
 | --- | --- |
-| `src/` | React interface: screens, contexts, hooks, IPC adapter, i18n |
+| `src/` | React interface: screens, contexts, hooks, IPC adapter, i18n, SVG icons |
+| `e2e/` | Playwright flow against the mocked browser IPC |
 | `src-tauri/src/commands/` | Thin Tauri commands; every LAPS operation is audited here |
 | `src-tauri/src/services/ldap/` | Transport: connect, TLS, bind, escaping, entry normalization |
 | `src-tauri/src/services/laps/` | Domain: query, parse, decrypt, expiration, time |

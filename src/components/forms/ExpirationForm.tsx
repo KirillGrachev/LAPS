@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { RefreshCcw, CalendarClock, Loader2, Info } from 'lucide-react';
+import { RefreshCcw, CalendarClock, Loader2, Info } from '../ui/icons';
 import { Button } from '../ui/Button';
 import { DateTimePicker } from '../ui/DateTimePicker';
 import { ConfirmDialog } from '../ui/ConfirmDialog';

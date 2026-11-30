@@ -31,6 +31,7 @@
 use std::fs::{self, File, OpenOptions};
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 
 use flate2::read::GzDecoder;
 use flate2::write::GzEncoder;
@@ -244,11 +245,23 @@ fn parse_line(line: &str) -> Option<AuditEvent> {
 #[derive(Clone)]
 pub struct AuditLogger {
     dir: PathBuf,
+    /// Сериализует запись/ротацию/чтение: команды Tauri могут выполняться
+    /// параллельно, а файл журнала один.
+    lock: Arc<Mutex<()>>,
 }
 
 impl AuditLogger {
     pub fn new(dir: PathBuf) -> Self {
-        Self { dir }
+        Self {
+            dir,
+            lock: Arc::new(Mutex::new(())),
+        }
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, ()> {
+        self.lock
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
     pub fn log_path(&self) -> PathBuf {
@@ -258,6 +271,7 @@ impl AuditLogger {
     /// Дописывает событие. Ошибка записи не должна ронять основную
     /// операцию (чтение пароля важнее журнала) - только warn в трейсинг.
     pub fn append(&self, mut event: AuditEvent) {
+        let _guard = self.lock();
         if event.ts.is_empty() {
             event.ts = crate::services::laps::time::now_rfc3339_local();
         }
@@ -301,10 +315,17 @@ impl AuditLogger {
         }
         writeln!(file, "{}", format_line(event))
             .map_err(|e| AppError::Audit(format!("не удалось записать в {LOG_FILE}: {e}")))?;
-        // Аудит должен переживать аварийное завершение процесса.
-        file.sync_data()
-            .map_err(|e| AppError::Audit(format!("не удалось сбросить {LOG_FILE} на диск: {e}")))?;
+        // Не делаем fsync на каждую строку: это дорого при массовых операциях.
+        // Данные уходят в ОС-кэш, а штатное закрытие вызывает flush().
         Ok(())
+    }
+
+    /// Сбрасывает журнал на диск при штатном закрытии приложения.
+    pub fn flush(&self) {
+        let _guard = self.lock();
+        if let Ok(file) = OpenOptions::new().append(true).open(self.log_path()) {
+            let _ = file.sync_all();
+        }
     }
 
     /// Если текущий файл перерос предел одного запуска - архивируем его
@@ -324,6 +345,7 @@ impl AuditLogger {
     /// новый запуск начинает пустой файл - читать актуальное легко,
     /// а история не раздувает дисковое количество текста.
     pub fn archive_previous_run(&self) {
+        let _guard = self.lock();
         let path = self.log_path();
         let Ok(meta) = fs::metadata(&path) else {
             return;
@@ -413,6 +435,7 @@ impl AuditLogger {
     /// стабильная сортировка по убыванию ts сохраняет для совпадающих
     /// меток порядок «новее записано - выше в выдаче».
     pub fn list(&self, limit: u32, offset: u32) -> Result<AuditPage, AppError> {
+        let _guard = self.lock();
         let limit = limit.clamp(1, 500) as usize;
         let offset = offset as usize;
 
@@ -517,6 +540,32 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn concurrent_appends_do_not_lose_events() {
+        let logger = Arc::new(AuditLogger::new(temp_dir("concurrent")));
+        let mut handles = Vec::new();
+        for worker in 0..4 {
+            let logger = Arc::clone(&logger);
+            handles.push(std::thread::spawn(move || {
+                for index in 0..25 {
+                    logger.append(AuditLogger::event(
+                        format!("worker-{worker}"),
+                        AuditAction::Login,
+                        format!("event-{index}"),
+                        "OK",
+                    ));
+                }
+            }));
+        }
+        for handle in handles {
+            handle.join().expect("audit worker");
+        }
+
+        let page = logger.list(500, 0).expect("audit page");
+        assert_eq!(page.total, 100);
+        assert_eq!(page.entries.len(), 100);
     }
 
     #[test]
