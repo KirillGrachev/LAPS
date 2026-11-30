@@ -31,6 +31,10 @@
 /// Владение строками нужно, чтобы вынести блокирующий вызов `lapsutil`
 /// в `spawn_blocking`: пароль копируется в `Zeroizing` и затирается при
 /// уничтожении структуры.
+///
+/// На не-Windows сборке структура только создаётся (для валидации сессии),
+/// но не читается: дешифровка там недоступна.
+#[cfg_attr(not(windows), allow(dead_code))]
 pub struct DecryptIdentity {
     /// NetBIOS-домен (`COMPANY`). `None` - UPN/локальная учётная запись;
     /// для короткого имени домен подставляется из `USERDOMAIN`, если
@@ -159,6 +163,7 @@ pub fn decrypt_windows_laps_password(
 
 /// Короткая причина для карточки: без полного списка попыток.
 /// Подробности остаются в tracing-логе, а не в UI.
+#[cfg_attr(not(windows), allow(dead_code))]
 fn summarize_decrypt_errors(errors: &[String]) -> String {
     tracing::warn!(
         attempts = errors.len(),
