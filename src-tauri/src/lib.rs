@@ -57,14 +57,18 @@ pub fn run() {
         }))
         .plugin(tauri_plugin_opener::init())
         .setup(|app| {
+            // Сначала данные и миграция 2.x: файловый лог создаёт каталог
+            // `%APPDATA%\KMAruda LAPS\logs`, и если сделать это раньше,
+            // `resolve_config_dir` примет новый каталог за существующий
+            // и пропустит перенос настроек прошлой версии.
+            let state = AppState::init(app.handle())?;
+            app.manage(state);
+
             init_tracing();
             info!(
                 version = env!("CARGO_PKG_VERSION"),
                 "запуск KMAruda LAPS (native LDAP)"
             );
-
-            let state = AppState::init(app.handle())?;
-            app.manage(state);
 
             window_state::restore(app.handle());
             sanitize_main_window_size(app);
