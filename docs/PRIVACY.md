@@ -10,7 +10,7 @@ and no remote service other than the Active Directory controller you configure.
 | Configuration | `%APPDATA%\KMAruda LAPS\config.json` | No |
 | Audit journal | `%APPDATA%\KMAruda LAPS\logs\audit.log` | No password fields |
 | Archived journals | `%APPDATA%\KMAruda LAPS\logs\audit-*.log.gz` | No password fields |
-| Application log | `%APPDATA%\KMAruda LAPS\logs\app-*.log` | No secrets by design |
+| Application log | `%APPDATA%\KMAruda LAPS\logs\app.log.YYYY-MM-DD` | No secrets by design |
 | Diagnostics bundle | `%APPDATA%\KMAruda LAPS\diagnostics-*\` | Copies the files above |
 | Window state | `%APPDATA%\KMAruda LAPS\window.json` | No |
 

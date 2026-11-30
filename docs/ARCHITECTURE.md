@@ -139,7 +139,7 @@ The file is rotated like `latest.log`: the previous run is gzipped at startup,
 an oversized live file (10 MiB) is rotated mid-run, and at most 14 archives are
 kept. Reading merges the live file and all archives, newest first, with
 offset pagination for the UI. The application log is a separate daily
-`logs\app-*.log` file; the diagnostics command copies both journals,
+`logs\app.log.YYYY-MM-DD` file; the diagnostics command copies both journals,
 `config.json` and `window.json` into a bundle. This is a local operational
 journal, not a tamper-evident compliance log: a local administrator can edit it,
 audit can be switched off, and write failures are logged but do not fail the

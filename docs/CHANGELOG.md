@@ -13,7 +13,7 @@ All notable changes to this project are documented here. The format follows
   page and instant theme preview.
 - Diagnostics bundle: configuration, window state, application log and audit
   journal in one folder, opened from Settings → Security.
-- Daily application log (`logs\app-*.log`) next to the audit journal; existing
+- Daily application log (`logs\app.log.YYYY-MM-DD`) next to the audit journal; existing
   `audit.log` and its archives are moved into `logs\` on first launch.
 - `schemaVersion` in `config.json` for future migrations.
 - Playwright end-to-end test of the mocked browser flow (sign-in, search,

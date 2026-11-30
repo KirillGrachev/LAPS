@@ -63,7 +63,7 @@ by generating PowerShell scripts, which tripped SIEM rules, needed the
   a readable error screen instead of a blank WebView.
 - One-click diagnostics bundle: configuration, window state, application log
   and audit journal, opened in Explorer for support.
-- Application log (`logs\app-*.log`) rotated daily next to the audit journal.
+- Application log (`logs\app.log.YYYY-MM-DD`) rotated daily next to the audit journal.
 - Russian and English interface, light/dark/system themes, Montserrat typography.
 
 ## Requirements

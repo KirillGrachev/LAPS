@@ -54,7 +54,7 @@ include it in a bug report.
 
 ## Logs
 
-- Application log: `%APPDATA%\KMAruda LAPS\logs\app-*.log` (daily file), and
+- Application log: `%APPDATA%\KMAruda LAPS\logs\app.log.YYYY-MM-DD` (daily file), and
   the console when the app is started from a terminal. The default filter is
   `info`; set `RUST_LOG=app_lib=debug` for details. Passwords are never logged.
 - Audit journal: Settings → Security → "Log folder", or

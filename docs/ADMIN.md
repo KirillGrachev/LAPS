@@ -74,7 +74,7 @@ root. Keep the sign-in account separate from the engineer's day-to-day account.
 | Configuration | `%APPDATA%\KMAruda LAPS\config.json` |
 | Audit journal | `%APPDATA%\KMAruda LAPS\logs\audit.log` |
 | Archived journals | `%APPDATA%\KMAruda LAPS\logs\audit-*.log.gz` (14 kept) |
-| Application log | `%APPDATA%\KMAruda LAPS\logs\app-*.log` (daily) |
+| Application log | `%APPDATA%\KMAruda LAPS\logs\app.log.YYYY-MM-DD` (daily) |
 | Diagnostics bundle | `%APPDATA%\KMAruda LAPS\diagnostics-*\` |
 | Window state | `%APPDATA%\KMAruda LAPS\window.json` |
 
