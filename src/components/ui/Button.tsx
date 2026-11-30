@@ -16,7 +16,7 @@ export const Button = forwardRef<HTMLButtonElement, ButtonProps>(
         const variants = {
             primary: 'bg-primary text-primary-foreground enabled:hover:bg-primary-hover',
             outline:
-                'bg-[#eef2f7] dark:bg-white/[0.07] text-foreground enabled:hover:bg-[#e2e8f0] dark:enabled:hover:bg-white/[0.12]',
+                'bg-[#eef2f7] dark:bg-white/[0.07] text-foreground enabled:hover:bg-input dark:enabled:hover:bg-white/[0.12]',
             ghost: 'bg-transparent text-foreground enabled:hover:bg-[#eef2f7] dark:enabled:hover:bg-white/[0.07]',
             danger: 'bg-red-500/10 text-red-500 enabled:hover:bg-red-500/[0.16]',
         };

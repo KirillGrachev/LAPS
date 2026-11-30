@@ -5,6 +5,7 @@ import { tauriInvoke, toIpcError, setTestModeActive } from '../lib/ipc';
 import { applyLanguage, t } from '../i18n/index.tsx';
 
 const DEFAULT_CONFIG: AppConfig = {
+    schemaVersion: 1,
     theme: 'system',
     language: 'ru',
     ldapUrl: '',

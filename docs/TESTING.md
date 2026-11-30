@@ -5,7 +5,8 @@
 | Layer | Scope | Command |
 | --- | --- | --- |
 | Rust domain | FILETIME conversion, attribute parsing, envelope variants, query building, escaping, expiration rules, audit parsing and rotation, error codes | `cargo test --manifest-path src-tauri/Cargo.toml --locked` |
-| Frontend | IPC routing, validation, formatting, locale parity, version consistency | `npm test` |
+| Frontend | IPC routing, validation, formatting, locale parity, version consistency, UI primitives, mock IPC | `npm test` |
+| E2E | mocked browser flow: test-mode sign-in, search, password reveal, audit tab | `npm run e2e` (Windows, Microsoft Edge) |
 | Static | rustfmt, clippy `-D warnings`, ESLint, `tsc --noEmit`, Prettier | see below |
 | Policy | no PowerShell, no shell plugin, no shell-allow capability | CI `Policy` job |
 | Supply chain | CodeQL, dependency review, OSV, RustSec audit, `npm audit` | CI workflows |
@@ -15,6 +16,7 @@ npm run format:check
 npm run lint
 npm run typecheck
 npm test
+npm run e2e
 
 cargo fmt --manifest-path src-tauri/Cargo.toml -- --check
 cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets --locked -- -D warnings
@@ -27,9 +29,10 @@ component is installed and is a no-op otherwise. CI runs the suite on Linux and
 Windows; the Linux run exercises the platform-independent paths and the
 `cfg(not(windows))` fallbacks.
 
-The frontend uses Vitest with the Node environment. There is no component test
-runner (no `@testing-library/react`); UI behaviour is covered by types, the
-mock IPC layer and manual checks.
+The frontend uses Vitest with jsdom and `@testing-library/react` for UI
+primitives and the mock IPC contract. Playwright runs the real React app in
+Microsoft Edge against `mockIpc.ts`; it does not start Tauri, touch a domain or
+require WebView2. CI executes E2E on Windows.
 
 ## Manual domain checklist
 

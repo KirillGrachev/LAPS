@@ -1,5 +1,5 @@
 import React from 'react';
-import { ArrowLeft } from 'lucide-react';
+import { ArrowLeft } from './icons';
 import { TabWrapper } from './TabWrapper';
 
 interface PageLayoutProps {
@@ -36,9 +36,9 @@ export function PageLayout({
                             onClick={onBack}
                             aria-label={backLabel}
                             title={backLabel}
-                            className="w-9 h-9 -ml-2 rounded-lg shrink-0 flex items-center justify-center text-muted-foreground hover:text-foreground hover:bg-foreground/5 transition-colors"
+                            className="w-10 h-10 -ml-2 rounded-lg shrink-0 flex items-center justify-center text-muted-foreground hover:text-foreground hover:bg-foreground/5 transition-colors"
                         >
-                            <ArrowLeft size={18} strokeWidth={2.4} />
+                            <ArrowLeft size={24} />
                         </button>
                     )}
                     <div className="flex flex-col gap-1 min-w-0">

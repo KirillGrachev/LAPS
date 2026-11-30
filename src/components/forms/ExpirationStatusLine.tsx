@@ -1,4 +1,4 @@
-import { Clock } from 'lucide-react';
+import { Clock } from '../ui/icons';
 import type { LapsInfo } from '../../types';
 import { useTranslation } from '../../i18n/index.tsx';
 import { expirationStatus, formatDateTime } from '../../lib/format';

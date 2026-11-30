@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
-import { Eye, EyeOff, CheckCircle2, Copy, Monitor, Globe, Sparkles } from 'lucide-react';
+import { Eye, EyeOff, CheckCircle2, Copy, Monitor, Globe, Sparkles } from '../ui/icons';
 import { Input } from '../ui/Input';
 import { Button } from '../ui/Button';
 import type { LapsInfo } from '../../types';
@@ -94,9 +94,16 @@ export function PasswordResult({ result, copyPassword }: PasswordResultProps) {
                 <div className="flex flex-col gap-1 text-ui-sm font-medium text-muted-foreground leading-relaxed">
                     <span>{t('search.encrypted.notDecryptedHint')}</span>
                     {result.decryptError && (
-                        <span className="font-mono text-ui-xs text-muted-foreground/60 break-all">
-                            {t('search.encrypted.decryptErrorLabel')}: {result.decryptError}
-                        </span>
+                        <details className="font-mono text-ui-xs text-muted-foreground/60">
+                            <summary className="cursor-pointer select-none font-sans text-ui-xs font-bold text-muted-foreground">
+                                {t('search.encrypted.decryptErrorLabel')}
+                            </summary>
+                            <div className="mt-1 max-h-24 overflow-auto break-all pr-1">
+                                {result.decryptError.length > 600
+                                    ? `${result.decryptError.slice(0, 600)}…`
+                                    : result.decryptError}
+                            </div>
+                        </details>
                     )}
                 </div>
             )}
@@ -106,7 +113,7 @@ export function PasswordResult({ result, copyPassword }: PasswordResultProps) {
                     <div className="flex flex-col gap-1.5">
                         <label
                             htmlFor="currentAccount"
-                            className="text-[13px] font-bold text-muted-foreground uppercase"
+                            className="text-ui-field-label font-bold text-muted-foreground uppercase"
                         >
                             {t('search.labels.account')}
                         </label>

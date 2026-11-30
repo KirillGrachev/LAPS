@@ -18,7 +18,15 @@ const LS_AUDIT = 'kmaruda-laps-mock-audit';
 /** Сессия входа живёт только в памяти вкладки (как на бэкенде). */
 let mockSession: { actor: string; integrated: boolean } | null = null;
 
+/** Тестовый режим из реального конфига (в desktop он не лежит в localStorage). */
+let mockTestMode = false;
+
+export function setMockTestMode(value: boolean): void {
+    mockTestMode = value;
+}
+
 const DEFAULT_CONFIG: AppConfig = {
+    schemaVersion: 1,
     theme: 'system',
     language: 'ru',
     ldapUrl: 'ldap://dc1.company.ru',
@@ -46,6 +54,7 @@ function loadConfig(): AppConfig {
 }
 
 function saveConfig(config: AppConfig) {
+    if (typeof localStorage === 'undefined') return;
     localStorage.setItem(LS_CONFIG, JSON.stringify(config));
 }
 
@@ -66,6 +75,7 @@ function pushAudit(event: Omit<AuditEvent, 'ts' | 'actor'>) {
         actor: mockSession?.actor ?? 'MOCK\\engineer@DEV-PC',
         ...event,
     };
+    if (typeof localStorage === 'undefined') return;
     const events = loadAudit();
     events.unshift(entry);
     localStorage.setItem(LS_AUDIT, JSON.stringify(events.slice(0, 500)));
@@ -141,7 +151,7 @@ function demoComputer(query: string): LapsInfo {
             encryptedPresent: true,
             rotationPossible: true,
             decryptMethod: null,
-            decryptError: 'DecryptNormalMode: 0x8009002C (учётная запись не авторизована на дешифровку LAPS (KDS))',
+            decryptError: 'NCryptUnprotectSecret: HRESULT 0x80090016',
         };
     }
     if (name === 'WS04') {
@@ -185,7 +195,7 @@ export async function mockInvoke<T>(cmd: string, args?: Record<string, unknown>)
             return mockSession as T;
         case 'login': {
             const config = loadConfig();
-            if (!config.ldapUrl && !config.testMode) {
+            if (!config.ldapUrl && !config.testMode && !mockTestMode) {
                 fail('CONFIG_ERROR', 'Не указан адрес контроллера домена.');
             }
             if (args?.sso) {
@@ -193,7 +203,7 @@ export async function mockInvoke<T>(cmd: string, args?: Record<string, unknown>)
             } else {
                 const account = String(args?.account ?? '').trim();
                 const password = String(args?.password ?? '');
-                if (!config.testMode) {
+                if (!config.testMode && !mockTestMode) {
                     if (!account) fail('VALIDATION', 'Укажите учётную запись');
                     if (!password) fail('VALIDATION', 'Укажите пароль');
                     if (password === 'bad') fail('LDAP_AUTH', 'неверный логин или пароль');
@@ -222,7 +232,7 @@ export async function mockInvoke<T>(cmd: string, args?: Record<string, unknown>)
         }
         case 'test_ldap_connection': {
             const config = loadConfig();
-            if (!config.ldapUrl && !config.testMode) {
+            if (!config.ldapUrl && !config.testMode && !mockTestMode) {
                 fail('CONFIG_ERROR', 'Не указан адрес контроллера домена.');
             }
             const result: ConnectionTest = {
@@ -300,11 +310,6 @@ export async function mockInvoke<T>(cmd: string, args?: Record<string, unknown>)
                 throw err;
             }
         }
-        case 'note_password_copied': {
-            if (!mockSession) fail('NOT_AUTHENTICATED', 'Требуется вход');
-            pushAudit({ action: 'copy', target: String(args?.computerName ?? '-'), code: 'OK' });
-            return undefined as T;
-        }
         case 'write_clipboard_text': {
             await navigator.clipboard.writeText(String(args?.text ?? ''));
             return undefined as T;
@@ -320,6 +325,11 @@ export async function mockInvoke<T>(cmd: string, args?: Record<string, unknown>)
                 return false as T;
             }
         }
+        case 'note_password_copied': {
+            if (!mockSession) fail('NOT_AUTHENTICATED', 'Требуется вход');
+            pushAudit({ action: 'copy', target: String(args?.computerName ?? '-'), code: 'OK' });
+            return undefined as T;
+        }
         case 'list_audit': {
             const limit = Number(args?.limit ?? 50);
             const offset = Number(args?.offset ?? 0);
@@ -332,6 +342,8 @@ export async function mockInvoke<T>(cmd: string, args?: Record<string, unknown>)
         }
         case 'open_audit_folder':
         case 'open_external':
+        case 'set_clipboard_guard':
+        case 'clear_clipboard_guard':
             return undefined as T;
         case 'app_environment': {
             const env: AppEnvironment = {

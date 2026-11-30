@@ -108,18 +108,18 @@ itself is never persisted and never crosses the IPC boundary.
 
 ### Configuration (`services/config/`)
 
-`AppConfig` contains theme, language, LDAP URL, base DN, TLS flags, audit
-switch, clipboard timeout and the demo-mode flag. There are no secrets: the
-password is entered at every launch and lives only in the session.
+`AppConfig` contains `schemaVersion`, theme, language, LDAP URL, base DN, TLS
+flags, audit switch, clipboard timeout and the demo-mode flag. There are no
+secrets: the password is entered at every launch and lives only in the session.
 
 `ConfigStore::save` validates and normalizes input, then writes
 `config.json` atomically (temp file + rename). A corrupt file is moved to
 `config.json.corrupt` and defaults are used. `ldap://` URLs are normalized to a
-lower-case scheme with StartTLS forced. The configuration, the audit journal and
-`window.json` live in `%APPDATA%\KMAruda LAPS`; data from the older
-`com.kmaruda.laps` directory is migrated once (rename, or copy into a staging
-directory and rename when the directories are on different volumes). A save
-with an unchanged configuration does not append a duplicate audit record.
+lower-case scheme with StartTLS forced. Configuration and `window.json` live in
+`%APPDATA%\KMAruda LAPS`, journals in its `logs\` subdirectory; data from the
+older `com.kmaruda.laps` directory is migrated once (rename, or copy into a
+staging directory and rename when the directories are on different volumes). A
+save with an unchanged configuration does not append a duplicate audit record.
 
 Window size, position and maximized state are stored by `window_state.rs` and
 restored before the window is shown. A position that no longer intersects any
@@ -130,15 +130,20 @@ available monitor is ignored and the window is centered.
 The Rust commands write the journal, not the UI: a search, a failed search, a
 rotation, a rotation failure, a copy marker, sign-in, sign-out, a saved
 configuration and a connection test each append a fixed-width line to
-`audit.log` and `sync_data()` it. Passwords never enter the record; details
-carry the operation mode, an error code or a bounded diagnostic string.
+`logs\audit.log`. Appends, rotation and reads are serialized by a mutex; the
+file is not fsynced per line, and a flush runs on window close. Passwords never
+enter the record; details carry the operation mode, an error code or a bounded
+diagnostic string.
 
 The file is rotated like `latest.log`: the previous run is gzipped at startup,
 an oversized live file (10 MiB) is rotated mid-run, and at most 14 archives are
 kept. Reading merges the live file and all archives, newest first, with
-offset pagination for the UI. This is a local operational journal, not a
-tamper-evident compliance log: a local administrator can edit it, audit can be
-switched off, and write failures are logged but do not fail the operation.
+offset pagination for the UI. The application log is a separate daily
+`logs\app-*.log` file; the diagnostics command copies both journals,
+`config.json` and `window.json` into a bundle. This is a local operational
+journal, not a tamper-evident compliance log: a local administrator can edit it,
+audit can be switched off, and write failures are logged but do not fail the
+operation.
 
 ### Frontend (`src/`)
 
@@ -149,10 +154,16 @@ the Rust contract, including audit events, and is kept in sync manually —
 changes to `types.ts` must update both sides.
 
 Screens are `LoginScreen`, `SearchTab`, `AuditTab` and `SettingsTab`, sharing
-the UI primitives in `components/ui`. Localization is `ru`/`en` with key parity
-enforced by a test. Backend messages and decrypt diagnostics stay Russian by
-design; the English UI translates stable error codes and shows raw technical
-text as diagnostics.
+the UI primitives in `components/ui`. Icons are monochrome SVG masks from the
+PhoneBook set (`assets/icons`, `AppIcon`, `ui/icons`), not an icon-font
+dependency. `ThemeContext` previews a theme before the configuration is saved.
+Localization is `ru`/`en` with key parity enforced by a test. Backend messages
+and decrypt diagnostics stay Russian by design; the English UI translates
+stable error codes and shows raw technical text as diagnostics.
+
+Tests run in jsdom (`@testing-library/react`) for the UI primitives and in
+Playwright for the mocked browser flow; CI executes the latter on Windows with
+Microsoft Edge. E2E artifacts are ignored by Git.
 
 ## Data flows
 

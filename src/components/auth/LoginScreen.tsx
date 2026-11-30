@@ -1,7 +1,7 @@
 import { FormEvent, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import { toast } from 'sonner';
-import { Loader2, Eye, EyeOff, ArrowBigUp } from 'lucide-react';
+import { Loader2, Eye, EyeOff, ArrowBigUp } from '../ui/icons';
 import { Logo } from '../ui/Logo';
 import { Input } from '../ui/Input';
 import { Button } from '../ui/Button';
@@ -82,7 +82,7 @@ export function LoginScreen({ onOpenSettings }: LoginScreenProps) {
                     <div className="flex flex-col gap-1.5">
                         <label
                             htmlFor="login-account"
-                            className="text-[13px] font-bold text-muted-foreground uppercase text-center"
+                            className="text-ui-field-label font-bold text-muted-foreground uppercase text-center"
                         >
                             {t('auth.accountLabel')}
                         </label>
@@ -104,7 +104,7 @@ export function LoginScreen({ onOpenSettings }: LoginScreenProps) {
                     <div className="flex flex-col gap-1.5">
                         <label
                             htmlFor="login-password"
-                            className="text-[13px] font-bold text-muted-foreground uppercase text-center"
+                            className="text-ui-field-label font-bold text-muted-foreground uppercase text-center"
                         >
                             {t('auth.passwordLabel')}
                         </label>

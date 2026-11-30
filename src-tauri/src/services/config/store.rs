@@ -66,6 +66,7 @@ impl ConfigStore {
         let request = validate_request(request)?;
 
         let config = AppConfig {
+            schema_version: crate::services::config::model::CONFIG_SCHEMA_VERSION,
             theme: request.theme,
             language: request.language,
             ldap_url: request.ldap_url,

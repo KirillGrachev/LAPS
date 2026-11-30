@@ -4,6 +4,45 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.3.0] - 2026-11-30
+
+### Added
+
+- PhoneBook-style monochrome SVG icon set (`assets/icons`, `AppIcon`) replacing
+  the icon font dependency; compact settings hub with a separate Interface
+  page and instant theme preview.
+- Diagnostics bundle: configuration, window state, application log and audit
+  journal in one folder, opened from Settings → Security.
+- Daily application log (`logs\app-*.log`) next to the audit journal; existing
+  `audit.log` and its archives are moved into `logs\` on first launch.
+- `schemaVersion` in `config.json` for future migrations.
+- Playwright end-to-end test of the mocked browser flow (sign-in, search,
+  password reveal, audit tab) and `@testing-library/react` component tests.
+- `scripts/sign-windows.ps1` for Authenticode-signing the latest NSIS installer.
+
+### Changed
+
+- Audit appends, rotation and reads are serialized by a mutex; per-line fsync is
+  replaced by a flush on window close.
+- The audit tab uses server-side pages of 10 events with a stable scroll
+  position; the demo journal is marked in the UI.
+- Encrypted LAPS decryption reports a short summary with distinct HRESULT codes
+  instead of every candidate dump (full detail stays in the application log).
+- Local deadline conversion probes offsets around DST and rejects nonexistent
+  and ambiguous times; the clipboard is also cleared on window close.
+- Frontend dependencies: SVG icon pipeline, jsdom/testing-library and Playwright;
+  `lucide-react` is no longer used. Rust adds `tracing-appender`.
+- Version 2.3.0.
+
+### Fixed
+
+- Data-directory migration keeps the staging/fallback behaviour and now moves
+  audit files into `logs\` without losing archives.
+- The test-mode toggle is still audited; unchanged configuration saves skip the
+  duplicate event.
+- Settings autosave, saved language, late-response guards, fixed password mask
+  and the case-insensitive LDAP scheme from 2.2 remain in place.
+
 ## [2.2.0] - 2026-11-26
 
 ### Added
@@ -131,6 +170,7 @@ All notable changes to this project are documented here. The format follows
   local audit and a Russian/English interface. The AD layer used PowerShell
   scripts and the system LAPS module.
 
+[2.3.0]: https://github.com/KirillGrachev/LAPS/compare/v2.2.0...v2.3.0
 [2.2.0]: https://github.com/KirillGrachev/LAPS/compare/v2.1.0...v2.2.0
 [2.1.0]: https://github.com/KirillGrachev/LAPS/compare/v2.0.0...v2.1.0
 [2.0.0]: https://github.com/KirillGrachev/LAPS/releases/tag/v2.0.0

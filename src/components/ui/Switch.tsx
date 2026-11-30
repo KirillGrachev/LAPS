@@ -1,3 +1,6 @@
+/** Длительность анимации ручки; ею же пользуется logout после тестового режима. */
+export const SWITCH_ANIMATION_MS = 300;
+
 interface SwitchProps {
     checked: boolean;
     onChange: (value: boolean) => void;

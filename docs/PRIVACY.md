@@ -8,8 +8,10 @@ and no remote service other than the Active Directory controller you configure.
 | Data | Location | Contains secrets |
 | --- | --- | --- |
 | Configuration | `%APPDATA%\KMAruda LAPS\config.json` | No |
-| Audit journal | `%APPDATA%\KMAruda LAPS\audit.log` | No password fields |
-| Archived journals | `%APPDATA%\KMAruda LAPS\audit-*.log.gz` | No password fields |
+| Audit journal | `%APPDATA%\KMAruda LAPS\logs\audit.log` | No password fields |
+| Archived journals | `%APPDATA%\KMAruda LAPS\logs\audit-*.log.gz` | No password fields |
+| Application log | `%APPDATA%\KMAruda LAPS\logs\app-*.log` | No secrets by design |
+| Diagnostics bundle | `%APPDATA%\KMAruda LAPS\diagnostics-*\` | Copies the files above |
 | Window state | `%APPDATA%\KMAruda LAPS\window.json` | No |
 
 The configuration holds the LDAP URL, Base DN, theme, language, TLS and audit
@@ -32,7 +34,8 @@ exit. The decrypted LAPS password exists in Rust memory, in the IPC payload, in
 React state and in the clipboard while the operator uses it. The OS may page or
 dump process memory; the app does not attempt to lock pages or block debuggers.
 Clipboard writes and the conditional auto-clear go through Rust, so the WebView
-never reads arbitrary clipboard content; a failed cleanup is reported in the UI.
+never reads arbitrary clipboard content; a failed cleanup is reported in the UI,
+and a best-effort cleanup runs when the window closes.
 
 ## Test mode
 

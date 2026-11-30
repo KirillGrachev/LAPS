@@ -24,10 +24,14 @@ license texts of the packages you ship.
 Transport and platform crates include `tauri` (MIT/Apache-2.0), `ldap3`
 (MIT/Apache-2.0), `tokio` (MIT), `serde` (MIT/Apache-2.0), `time`
 (MIT/Apache-2.0), `arboard` (MIT/Apache-2.0), `flate2` (MIT/Apache-2.0),
-`zeroize` (MIT/Apache-2.0), `tracing` (MIT), `image` (MIT/Apache-2.0) and the
-`windows`/`windows-core` bindings (MIT/Apache-2.0). The React side includes
-React, React DOM, i18next, react-i18next, Radix UI Dialog, lucide-react, motion,
-sonner, date-fns, tailwind-merge and clsx (MIT), plus Tailwind CSS (MIT).
+`zeroize` (MIT/Apache-2.0), `tracing` (MIT), `tracing-appender` (MIT),
+`image` (MIT/Apache-2.0) and the `windows`/`windows-core` bindings
+(MIT/Apache-2.0). The React side includes React, React DOM, i18next,
+react-i18next, Radix UI Dialog, motion, sonner, date-fns, tailwind-merge and
+clsx (MIT), plus Tailwind CSS (MIT). The PhoneBook icon SVGs ship with the
+repository under the project's MIT licence. Test-only packages are Playwright
+(Apache-2.0), jsdom (MIT) and Testing Library (MIT); they are not part of the
+shipped application.
 
 ## Microsoft WebView2
 

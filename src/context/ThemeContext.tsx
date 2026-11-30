@@ -5,6 +5,7 @@ import type { Theme } from '../types';
 interface ThemeContextType {
     theme: Theme;
     resolvedTheme: 'light' | 'dark';
+    previewTheme: (theme: Theme) => void;
 }
 
 const ThemeContext = createContext<ThemeContextType | undefined>(undefined);
@@ -18,19 +19,33 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
     const theme = config.theme;
     const [resolvedTheme, setResolvedTheme] = useState<'light' | 'dark'>('light');
     const isInitialMount = useRef(true);
+    const transitionTimer = useRef<number | undefined>(undefined);
+
+    /** Мгновенно применяет тему до сохранения конфига. */
+    const previewTheme = (next: Theme) => {
+        const root = window.document.documentElement;
+        const nextResolved: 'light' | 'dark' =
+            next === 'system' ? (window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light') : next;
+        setResolvedTheme(nextResolved);
+        root.classList.add('theme-transitioning');
+        root.classList.toggle('dark', nextResolved === 'dark');
+        window.clearTimeout(transitionTimer.current);
+        transitionTimer.current = window.setTimeout(() => root.classList.remove('theme-transitioning'), 500);
+    };
 
     useEffect(() => {
         if (!isLoaded) return;
 
         const root = window.document.documentElement;
         const updateTheme = () => {
-            let currentResolved: 'light' | 'dark';
-
-            if (theme === 'system') {
-                currentResolved = window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
-            } else {
-                currentResolved = theme === 'dark' ? 'dark' : 'light';
-            }
+            const currentResolved: 'light' | 'dark' =
+                theme === 'system'
+                    ? window.matchMedia('(prefers-color-scheme: dark)').matches
+                        ? 'dark'
+                        : 'light'
+                    : theme === 'dark'
+                      ? 'dark'
+                      : 'light';
 
             setResolvedTheme(currentResolved);
 
@@ -58,7 +73,7 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
         return () => mediaQuery.removeEventListener('change', handleChange);
     }, [theme, isLoaded]);
 
-    return <ThemeContext.Provider value={{ theme, resolvedTheme }}>{children}</ThemeContext.Provider>;
+    return <ThemeContext.Provider value={{ theme, resolvedTheme, previewTheme }}>{children}</ThemeContext.Provider>;
 }
 
 export function useTheme() {

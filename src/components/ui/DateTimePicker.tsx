@@ -13,7 +13,7 @@ import {
     startOfWeek,
 } from 'date-fns';
 import { ru as localeRU, enUS as localeEN } from 'date-fns/locale';
-import { Calendar as CalendarIcon, ChevronLeft, ChevronRight } from 'lucide-react';
+import { Calendar as CalendarIcon, ChevronLeft, ChevronRight } from './icons';
 import { useTranslation } from '../../i18n/index.tsx';
 import { formatDateTime } from '../../lib/format';
 import { Button } from './Button';
@@ -135,7 +135,7 @@ export function DateTimePicker({
                 aria-expanded={open}
                 disabled={disabled}
                 onClick={() => setOpen((v) => !v)}
-                className="relative w-full h-[42px] rounded-[10px] border border-border bg-[#e2e8f0] dark:bg-white/[0.08] pl-4 pr-10 text-center text-ui-md font-semibold text-foreground transition-colors focus:border-foreground/30 focus:outline-none disabled:opacity-60 disabled:cursor-not-allowed"
+                className="relative w-full h-[42px] rounded-[10px] border border-border bg-input pl-4 pr-10 text-center text-ui-md font-semibold text-foreground transition-colors focus:border-foreground/30 focus:outline-none disabled:opacity-60 disabled:cursor-not-allowed"
             >
                 <span className={`block truncate ${parsed ? '' : 'text-muted-foreground'}`}>
                     {parsed ? formatDateTime(value, language) : t('search.expiration.placeholder')}
@@ -156,8 +156,9 @@ export function DateTimePicker({
                             left: position.left,
                             top: position.top,
                             width: position.width,
+                            maxHeight: position.maxHeight,
                         }}
-                        className="z-[95] rounded-[12px] bg-[#e2e8f0] dark:bg-[#1b1b1f] border border-border shadow-[0_4px_20px_rgba(0,0,0,0.18)] p-3 flex flex-col gap-3"
+                        className="z-[95] rounded-[12px] bg-input dark:bg-[#1b1b1f] border border-border shadow-[0_4px_20px_rgba(0,0,0,0.18)] p-3 flex flex-col gap-3 overflow-y-auto scrollbar-hide"
                     >
                         <div className="flex items-center justify-between">
                             <button

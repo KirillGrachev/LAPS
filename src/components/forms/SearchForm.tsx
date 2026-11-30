@@ -2,7 +2,7 @@ import { useState, KeyboardEvent } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import { Input } from '../ui/Input';
 import { Button } from '../ui/Button';
-import { Search, Loader2, X } from 'lucide-react';
+import { Search, Loader2, X } from '../ui/icons';
 
 interface SearchFormProps {
     initialQuery: string;
@@ -51,7 +51,7 @@ export function SearchForm({
         >
             <label
                 htmlFor="computerName"
-                className="text-[13px] font-bold text-muted-foreground uppercase text-center transition-colors"
+                className="text-ui-field-label font-bold text-muted-foreground uppercase text-center transition-colors"
             >
                 {translate('search.computerNameLabel')}
             </label>

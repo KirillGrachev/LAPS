@@ -6,6 +6,8 @@ export interface PopoverStyle {
     left: number;
     top: number;
     width: number;
+    /** Высота, в которую попап обязан уложиться; содержимое скроллится. */
+    maxHeight: number;
 }
 
 /**
@@ -44,20 +46,45 @@ export function usePopoverPosition(
             let left = rect.left + rect.width / 2 - popWidth / 2;
             left = Math.min(Math.max(margin, left), Math.max(margin, vw - popWidth - margin));
 
-            let top = rect.bottom + 6;
-            if (top + height + margin > vh) {
-                const flipped = rect.top - height - 6;
-                top = flipped >= margin ? flipped : Math.max(margin, vh - height - margin);
+            const below = rect.bottom + 6;
+            const above = rect.top - height - 6;
+            const availableBelow = vh - below - margin;
+            const availableAbove = rect.top - 6 - margin;
+            let top: number;
+            let maxHeight = height;
+
+            if (height <= availableBelow) {
+                top = below;
+            } else if (height <= availableAbove) {
+                top = above;
+            } else {
+                // Не помещается ни снизу, ни сверху: прижимаем к верху окна и
+                // ограничиваем высоту, чтобы список скроллился, а не уходил за край.
+                top = margin;
+                maxHeight = Math.max(120, vh - margin * 2);
             }
-            setStyle({ position: 'fixed', left, top, width: popWidth });
+
+            setStyle({ position: 'fixed', left, top, width: popWidth, maxHeight });
         };
         compute();
 
-        const close = () => setStyle(null);
-        window.addEventListener('resize', close);
+        // При изменении окна не закрываем поповер, а пересчитываем позицию:
+        // иначе открытый список исчезает до повторного открытия. Resize может
+        // породить scroll-событие от пересчёта layout — его игнорируем.
+        let suppressScrollCloseUntil = 0;
+        const onResize = () => {
+            suppressScrollCloseUntil = performance.now() + 250;
+            compute();
+            requestAnimationFrame(compute);
+        };
+        const close = () => {
+            if (performance.now() < suppressScrollCloseUntil) return;
+            setStyle(null);
+        };
+        window.addEventListener('resize', onResize);
         document.addEventListener('scroll', close, true);
         return () => {
-            window.removeEventListener('resize', close);
+            window.removeEventListener('resize', onResize);
             document.removeEventListener('scroll', close, true);
         };
     }, [open, anchorRef, width, height, margin]);

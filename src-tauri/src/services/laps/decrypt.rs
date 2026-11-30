@@ -31,10 +31,6 @@
 /// Владение строками нужно, чтобы вынести блокирующий вызов `lapsutil`
 /// в `spawn_blocking`: пароль копируется в `Zeroizing` и затирается при
 /// уничтожении структуры.
-///
-/// На не-Windows сборке структура только создаётся (для валидации сессии),
-/// но не читается: дешифровка там недоступна.
-#[cfg_attr(not(windows), allow(dead_code))]
 pub struct DecryptIdentity {
     /// NetBIOS-домен (`COMPANY`). `None` - UPN/локальная учётная запись;
     /// для короткого имени домен подставляется из `USERDOMAIN`, если
@@ -135,7 +131,7 @@ pub fn decrypt_windows_laps_password(
                 }
             }
 
-            Err(errors.join("; "))
+            Err(summarize_decrypt_errors(&errors))
         }
         Err(load_error) => {
             if identity.is_some() {
@@ -155,10 +151,51 @@ pub fn decrypt_windows_laps_password(
                         )),
                     }
                 }
-                Err(errors.join("; "))
+                Err(summarize_decrypt_errors(&errors))
             }
         }
     }
+}
+
+/// Короткая причина для карточки: без полного списка попыток.
+/// Подробности остаются в tracing-логе, а не в UI.
+fn summarize_decrypt_errors(errors: &[String]) -> String {
+    tracing::warn!(
+        attempts = errors.len(),
+        diagnostics = %errors.join("; "),
+        "LAPS: полная диагностика дешифровки"
+    );
+
+    let mut codes: Vec<String> = errors
+        .iter()
+        .flat_map(|error| {
+            error.split(|c: char| c.is_whitespace() || matches!(c, ',' | ';' | '(' | ')' | ':'))
+        })
+        .map(|token| token.trim_matches(|c: char| !c.is_ascii_hexdigit() && c != 'x' && c != 'X'))
+        .filter(|token| {
+            token.len() == 10
+                && token.starts_with("0x")
+                && token[2..].chars().all(|c| c.is_ascii_hexdigit())
+        })
+        .map(|token| format!("0x{}", token[2..].to_ascii_uppercase()))
+        .collect();
+    codes.sort_unstable();
+    codes.dedup();
+
+    let first = errors
+        .first()
+        .map(|error| error.chars().take(140).collect::<String>())
+        .unwrap_or_else(|| "ошибка дешифровки Windows LAPS".to_string());
+    let codes = if codes.is_empty() {
+        String::new()
+    } else {
+        format!("; коды: {}", codes.join(", "))
+    };
+
+    format!(
+        "не удалось расшифровать пароль; попыток: {}{codes}; первая ошибка: {first}",
+        errors.len()
+    )
 }
 
 /// Перебирает кандидатов и оба режима `DecryptNormalMode`
@@ -567,6 +604,28 @@ fn decrypt_with_ncrypt(blob: &[u8]) -> Result<super::parse::WindowsPlainPassword
     }
 
     parsed.ok_or_else(|| "расшифрованный блок не является JSON LAPS".to_string())
+}
+
+#[cfg(test)]
+mod diagnostic_tests {
+    use super::summarize_decrypt_errors;
+
+    #[test]
+    fn summarizes_without_the_full_attempt_dump() {
+        let errors = vec![
+            "DOMAIN\\user: вариант 1 (1258 байт, flags=0x00000000): DecryptNormalMode: 0x8009002C (учётная запись не авторизована)".to_string(),
+            "DOMAIN\\user: вариант 2 (1258 байт, flags=0x00000000): DecryptNormalMode: 0x8009002C (учётная запись не авторизована)".to_string(),
+            "DOMAIN\\user: вариант 3 (1258 байт, flags=0x00000000): DecryptNormalMode: 0x80090005".to_string(),
+        ];
+
+        let summary = summarize_decrypt_errors(&errors);
+
+        assert!(summary.contains("попыток: 3"));
+        assert!(summary.contains("0x8009002C"));
+        assert!(summary.contains("0x80090005"));
+        assert!(!summary.contains("вариант 2"));
+        assert!(summary.len() < 400, "{summary}");
+    }
 }
 
 #[cfg(all(windows, test))]
