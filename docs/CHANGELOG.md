@@ -4,6 +4,27 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.3.1] - 2026-12-01
+
+### Changed
+
+- New installer branding at the standard NSIS sizes (150×57 header,
+  164×314 sidebar); the uninstaller uses the same icon and header, and
+  Start-menu/desktop shortcuts carry the application icon.
+- `appDirectoriesOverride` points Tauri's app config/data/log APIs at
+  `%APPDATA%\KMAruda LAPS` and the WebView profile/cache at
+  `%LOCALAPPDATA%\KMAruda LAPS`; the 2.x migration now reads the legacy
+  `com.kmaruda.laps` path explicitly instead of relying on `app_data_dir()`.
+
+### Removed
+
+- Nine unused SVG assets that were never exported by `ui/icons`.
+
+### Documentation
+
+- Installer header/sidebar previews in the build guide and the critical-error
+  screen in troubleshooting.
+
 ## [2.3.0] - 2026-11-30
 
 ### Added
@@ -170,6 +191,7 @@ All notable changes to this project are documented here. The format follows
   local audit and a Russian/English interface. The AD layer used PowerShell
   scripts and the system LAPS module.
 
+[2.3.1]: https://github.com/KirillGrachev/LAPS/compare/v2.3.0...v2.3.1
 [2.3.0]: https://github.com/KirillGrachev/LAPS/compare/v2.2.0...v2.3.0
 [2.2.0]: https://github.com/KirillGrachev/LAPS/compare/v2.1.0...v2.2.0
 [2.1.0]: https://github.com/KirillGrachev/LAPS/compare/v2.0.0...v2.1.0

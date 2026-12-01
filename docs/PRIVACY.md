@@ -13,6 +13,7 @@ and no remote service other than the Active Directory controller you configure.
 | Application log | `%APPDATA%\KMAruda LAPS\logs\app.log.YYYY-MM-DD` | No secrets by design |
 | Diagnostics bundle | `%APPDATA%\KMAruda LAPS\diagnostics-*\` | Copies the files above |
 | Window state | `%APPDATA%\KMAruda LAPS\window.json` | No |
+| WebView data/cache | `%LOCALAPPDATA%\KMAruda LAPS\` | Demo/test-mode data only |
 
 The configuration holds the LDAP URL, Base DN, theme, language, TLS and audit
 preferences. The audit journal holds the timestamp, action, result code,
@@ -46,7 +47,8 @@ production workstation.
 
 ## Deletion
 
-Remove `%APPDATA%\KMAruda LAPS` to delete the configuration and the whole
-audit history. Uninstalling the application removes the program files; the
-data directory is intentionally left in place so an upgrade or reinstall keeps
-the settings.
+Remove `%APPDATA%\KMAruda LAPS` to delete the configuration, journals and the
+whole audit history; remove `%LOCALAPPDATA%\KMAruda LAPS` for the WebView
+profile/cache. Uninstalling the application removes the program files; the
+data directories are intentionally left in place so an upgrade or reinstall
+keeps the settings.

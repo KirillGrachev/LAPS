@@ -27,8 +27,8 @@ The Cargo lockfile records the crate version too; run
 5. Tag and push:
 
    ```powershell
-   git tag v2.3.0
-   git push origin v2.3.0
+   git tag v2.3.1
+   git push origin v2.3.1
    ```
 
 6. The `Release` workflow verifies the tag against the version, generates the
