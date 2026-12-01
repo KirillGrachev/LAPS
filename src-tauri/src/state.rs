@@ -129,11 +129,16 @@ fn migrate_log_file(source: &Path, target: &Path) {
 /// Имя папки данных - как у продукта, а не reverse-DNS identifier Tauri.
 const DATA_DIR_NAME: &str = "KMAruda LAPS";
 
+/// Каталог старого identifier: туда писали сборки 2.0-2.2.
+const LEGACY_DATA_DIR_NAME: &str = "com.kmaruda.laps";
+
 /// Каталог данных: `%APPDATA%\KMAruda LAPS` (на Windows), журнал - в `logs`.
 ///
-/// Tauri по умолчанию строит `app_data_dir()` из `identifier`
-/// (`%APPDATA%\com.kmaruda.laps`), поэтому путь задаём явно. Заодно
-/// переносим туда данные предыдущих сборок, если новый каталог ещё не создан.
+/// `appDirectoriesOverride` в `tauri.conf.json` уже направляет Tauri-API
+/// (`app_data_dir`, `app_config_dir`, `app_local_data_dir`) в продуктную
+/// папку, поэтому `app_data_dir()` здесь больше не указывает на старый
+/// `com.kmaruda.laps`. Старый путь строим явно, иначе миграция 2.x
+/// перестала бы находить данные предыдущих сборок.
 fn resolve_config_dir(app: &AppHandle) -> Result<PathBuf, AppError> {
     let base = app.path().data_dir().map_err(|e| {
         AppError::Config(format!(
@@ -142,13 +147,36 @@ fn resolve_config_dir(app: &AppHandle) -> Result<PathBuf, AppError> {
     })?;
     let target = base.join(DATA_DIR_NAME);
 
-    let legacy = app.path().app_data_dir().ok();
-    if let Some(legacy) = legacy.filter(|path| *path != target && path.exists()) {
-        if target.exists() {
+    let legacy = base.join(LEGACY_DATA_DIR_NAME);
+    if legacy != target && legacy.exists() {
+        if target.exists() && has_application_data(&target) {
             tracing::info!(
                 legacy = %legacy.display(),
                 target = %target.display(),
                 "каталог данных уже существует - старую папку не трогаю"
+            );
+        } else if target.exists() {
+            // Tauri может создать продуктный каталог раньше setup (например,
+            // из-за appDirectoriesOverride), не записав туда данных. Пустой
+            // каталог не должен блокировать перенос из com.kmaruda.laps.
+            tracing::warn!(
+                legacy = %legacy.display(),
+                target = %target.display(),
+                "каталог данных существует, но пуст - переношу старые данные"
+            );
+            if let Err(copy_error) = copy_dir_all(&legacy, &target) {
+                tracing::warn!(
+                    from = %legacy.display(),
+                    to = %target.display(),
+                    error = %copy_error,
+                    "не удалось перенести данные в существующий каталог - остаюсь в старом"
+                );
+                return Ok(legacy);
+            }
+            tracing::info!(
+                from = %legacy.display(),
+                to = %target.display(),
+                "данные перенесены в существующий каталог"
             );
         } else {
             match fs::rename(&legacy, &target) {
@@ -220,6 +248,15 @@ fn resolve_config_dir(app: &AppHandle) -> Result<PathBuf, AppError> {
     Ok(target)
 }
 
+/// Признак того, что в каталоге уже есть данные приложения, а не только
+/// созданные Tauri пустые подкаталоги.
+fn has_application_data(dir: &Path) -> bool {
+    ["config.json", "window.json", "audit.log"]
+        .iter()
+        .any(|name| dir.join(name).is_file())
+        || dir.join("logs").join("audit.log").is_file()
+}
+
 /// Рекурсивное копирование для случая, когда rename недоступен
 /// (например, каталоги на разных томах).
 fn copy_dir_all(source: &Path, target: &Path) -> io::Result<()> {
@@ -259,6 +296,20 @@ mod tests {
         assert!(!root.join("audit.log").exists());
         assert!(!root.join("audit-2026-01-01-120000.log.gz").exists());
         assert!(root.join("config.json").exists());
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn distinguishes_empty_directories_from_migrated_data() {
+        let root =
+            std::env::temp_dir().join(format!("kmaruda-laps-data-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("logs")).expect("empty logs dir");
+        assert!(!has_application_data(&root));
+
+        fs::write(root.join("logs").join("audit.log"), "audit").expect("audit log");
+        assert!(has_application_data(&root));
 
         let _ = fs::remove_dir_all(&root);
     }

@@ -1,7 +1,7 @@
 {
     "name": "kmaruda-laps",
     "private": true,
-    "version": "2.3.0",
+    "version": "2.3.1",
     "type": "module",
     "author": "Kirill Grachev",
     "description": "KMAruda LAPS — чтение паролей локальных администраторов (LAPS) из Active Directory. Нативный LDAP и Windows LAPS, без PowerShell и RSAT.",

@@ -52,6 +52,16 @@ include it in a bug report.
 7. The LAPS policy is applied to the computer and the agent has written a
    password at least once.
 
+## Error screen
+
+If React hits an unhandled exception, the app shows the critical-error screen
+instead of a blank window. The message and stack are visible for the support
+engineer, and the restart button reloads the WebView:
+
+![Critical error screen](error-screen.png)
+
+If the screen repeats, collect diagnostics and attach the application log.
+
 ## Logs
 
 - Application log: `%APPDATA%\KMAruda LAPS\logs\app.log.YYYY-MM-DD` (daily file), and

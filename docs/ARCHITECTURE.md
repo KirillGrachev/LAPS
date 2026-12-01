@@ -115,11 +115,15 @@ secrets: the password is entered at every launch and lives only in the session.
 `ConfigStore::save` validates and normalizes input, then writes
 `config.json` atomically (temp file + rename). A corrupt file is moved to
 `config.json.corrupt` and defaults are used. `ldap://` URLs are normalized to a
-lower-case scheme with StartTLS forced. Configuration and `window.json` live in
-`%APPDATA%\KMAruda LAPS`, journals in its `logs\` subdirectory; data from the
-older `com.kmaruda.laps` directory is migrated once (rename, or copy into a
-staging directory and rename when the directories are on different volumes). A
-save with an unchanged configuration does not append a duplicate audit record.
+lower-case scheme with StartTLS forced. `appDirectoriesOverride` in
+`tauri.conf.json` points Tauri's app config/data/log APIs at
+`%APPDATA%\KMAruda LAPS`, and the WebView profile/cache at
+`%LOCALAPPDATA%\KMAruda LAPS`. Configuration and `window.json` live in the
+roaming folder, journals in its `logs\` subdirectory; data from the older
+`com.kmaruda.laps` directory is migrated once from the explicit legacy path
+(rename, or copy into a staging directory and rename when the directories are on
+different volumes). A save with an unchanged configuration does not append a
+duplicate audit record.
 
 Window size, position and maximized state are stored by `window_state.rs` and
 restored before the window is shown. A position that no longer intersects any

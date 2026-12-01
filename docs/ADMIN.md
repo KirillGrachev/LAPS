@@ -77,6 +77,7 @@ root. Keep the sign-in account separate from the engineer's day-to-day account.
 | Application log | `%APPDATA%\KMAruda LAPS\logs\app.log.YYYY-MM-DD` (daily) |
 | Diagnostics bundle | `%APPDATA%\KMAruda LAPS\diagnostics-*\` |
 | Window state | `%APPDATA%\KMAruda LAPS\window.json` |
+| WebView data/cache | `%LOCALAPPDATA%\KMAruda LAPS\` |
 
 The configuration contains no secrets. The audit journal contains computer
 names, account identifiers and operation results; protect the profile folder

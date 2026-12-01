@@ -21,7 +21,7 @@
 ---
 
 > [!NOTE]
-> **Status: 2.3.0.** The native LDAP path, password rotation, audit journal and
+> **Status: 2.3.1.** The native LDAP path, password rotation, audit journal and
 > encrypted Windows LAPS decryption are implemented and covered by unit tests
 > and a browser end-to-end flow. Actual KDS decryption has not been verified
 > against a live domain in CI: run the checklist in [TESTING.md](TESTING.md) in
@@ -91,9 +91,10 @@ and does not contain any PowerShell or `.ps1` payload; the only NSIS hook closes
 a running instance before an upgrade.
 
 Data lives in `%APPDATA%\KMAruda LAPS`: `config.json` and `window.json` in the
-root, the application and audit journals in `logs\`. Settings and the audit
-journal from 2.1/2.2 are migrated automatically on first launch; the
-configuration carries `schemaVersion` for future migrations.
+root, the application and audit journals in `logs\`. The WebView profile and
+cache are under `%LOCALAPPDATA%\KMAruda LAPS`. Settings and the audit journal
+from 2.1/2.2 are migrated automatically on first launch; the configuration
+carries `schemaVersion` for future migrations.
 
 First run:
 

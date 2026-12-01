@@ -58,8 +58,8 @@ npm run tauri build
 Output:
 
 ```
-src-tauri/target/release/bundle/nsis/KMAruda LAPS_2.3.0_x64-setup.exe
-src-tauri/target/release/bundle/msi/KMAruda LAPS_2.3.0_x64_ru-RU.msi
+src-tauri/target/release/bundle/nsis/KMAruda LAPS_2.3.1_x64-setup.exe
+src-tauri/target/release/bundle/msi/KMAruda LAPS_2.3.1_x64_ru-RU.msi
 ```
 
 The MSI is built by WiX 3.14. On a workstation whose `%TEMP%` contains
@@ -71,7 +71,11 @@ paths, so CI is not affected.
 The NSIS package uses the branded header/sidebar images from
 `src-tauri/installer/`, offers per-user and per-machine installs, includes the
 WebView2 bootstrapper and runs `installer/hooks.nsh` to close a running instance
-before an upgrade. There is no PowerShell in the payload.
+before an upgrade. The same icon and header are used on the uninstaller pages,
+and shortcuts get the application icon. There is no PowerShell in the payload.
+
+![Installer header](installer-header.png)
+![Installer sidebar](installer-sidebar.png)
 
 ## Code signing
 
