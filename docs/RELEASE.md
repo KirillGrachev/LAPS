@@ -22,7 +22,9 @@ The Cargo lockfile records the crate version too; run
 1. Land all changes on `main` with green CI.
 2. Bump the version in the three files and update `CHANGELOG.md`.
 3. Write `docs/release-notes/vX.Y.Z.md` from
-   [RELEASE_NOTES_TEMPLATE.md](RELEASE_NOTES_TEMPLATE.md).
+   [RELEASE_NOTES_TEMPLATE.md](RELEASE_NOTES_TEMPLATE.md). Every bullet ends
+   with the commit link(s) that produced it; the commit body itself contains
+   only the description, without nested commit titles.
 4. Run the manual domain checklist in [TESTING.md](TESTING.md).
 5. Tag and push:
 

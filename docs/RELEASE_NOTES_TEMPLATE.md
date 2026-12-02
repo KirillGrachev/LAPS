@@ -4,6 +4,10 @@ Replace every `X.Y.Z`, file name, commit hash and comparison range. Keep the
 same section order as the GitHub releases and store the result as
 `docs/release-notes/vX.Y.Z.md` so the release workflow can publish it.
 
+Every bullet must end with the commit link(s) that produced the change. When a
+PR landed as one squash commit, link that squash commit. The commit body must
+be a plain description: no nested commit titles or `* feat:`/`* fix:` lines.
+
 ```markdown
 ## Install
 
