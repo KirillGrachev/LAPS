@@ -34,8 +34,8 @@ interface DateTimePickerProps {
 
 const pad = (n: number) => n.toString().padStart(2, '0');
 
-const PANEL_WIDTH = 268;
-const PANEL_HEIGHT = 430;
+const PANEL_WIDTH = 300;
+const PANEL_HEIGHT = 520;
 
 function toLocalValue(date: Date, hours: number, minutes: number): string {
     return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(hours)}:${pad(minutes)}`;
@@ -158,7 +158,7 @@ export function DateTimePicker({
                             width: position.width,
                             maxHeight: position.maxHeight,
                         }}
-                        className="z-[95] rounded-[12px] bg-input dark:bg-[#1b1b1f] border border-border shadow-[0_4px_20px_rgba(0,0,0,0.18)] p-3 flex flex-col gap-3 overflow-y-auto scrollbar-hide"
+                        className="audit-scroll z-[95] rounded-[12px] bg-input dark:bg-[#1b1b1f] border border-border shadow-[0_4px_20px_rgba(0,0,0,0.18)] p-3 flex flex-col gap-3 overflow-y-auto"
                     >
                         <div className="flex items-center justify-between">
                             <button
