@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
-import { Eye, EyeOff, CheckCircle2, Copy, Monitor, Globe, Calendar } from '../ui/icons';
+import { Eye, EyeOff, CheckCircle2, Copy } from '../ui/icons';
 import { Input } from '../ui/Input';
 import { Button } from '../ui/Button';
 import type { LapsInfo } from '../../types';
@@ -65,18 +65,12 @@ export function PasswordResult({ result, copyPassword }: PasswordResultProps) {
             className="w-full bg-surface rounded-2xl p-5 sm:p-6 flex flex-col gap-5"
         >
             <div className="flex items-start gap-3 min-w-0">
-                <Monitor size={20} className="text-primary shrink-0 mt-0.5" />
                 <div className="flex flex-col gap-1 min-w-0">
                     <span className="text-ui-xl font-black text-foreground tracking-tight uppercase truncate">
                         {result.computerName}
                     </span>
                     <div className="flex items-center gap-4 text-ui-sm text-muted-foreground font-medium flex-wrap">
-                        {result.dnsHostName && (
-                            <span className="inline-flex items-center gap-1.5">
-                                <Globe size={13} className="opacity-60" />
-                                {result.dnsHostName}
-                            </span>
-                        )}
+                        {result.dnsHostName && <span>{result.dnsHostName}</span>}
                         {result.operatingSystem && <span>{result.operatingSystem}</span>}
                     </div>
                 </div>
@@ -179,8 +173,7 @@ export function PasswordResult({ result, copyPassword }: PasswordResultProps) {
 
             <div className="flex items-center gap-3 sm:gap-4 flex-wrap text-ui-sm text-muted-foreground font-medium">
                 {result.updatedAt && (
-                    <span className="inline-flex items-center gap-1.5">
-                        <Calendar size={14} className="text-primary/70 shrink-0" />
+                    <span>
                         {t('search.labels.updated')}: {formatDateTime(result.updatedAt, language)}
                     </span>
                 )}
