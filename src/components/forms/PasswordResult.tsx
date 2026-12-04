@@ -64,16 +64,10 @@ export function PasswordResult({ result, copyPassword }: PasswordResultProps) {
             transition={{ duration: 0.18, ease: 'easeOut' }}
             className="w-full bg-surface rounded-2xl p-5 sm:p-6 flex flex-col gap-5"
         >
-            <div className="flex items-start gap-3 min-w-0">
-                <div className="flex flex-col gap-1 min-w-0">
-                    <span className="text-ui-xl font-black text-foreground tracking-tight uppercase truncate">
-                        {result.computerName}
-                    </span>
-                    <div className="flex items-center gap-4 text-ui-sm text-muted-foreground font-medium flex-wrap">
-                        {result.dnsHostName && <span>{result.dnsHostName}</span>}
-                        {result.operatingSystem && <span>{result.operatingSystem}</span>}
-                    </div>
-                </div>
+            <div className="flex flex-col gap-1 min-w-0">
+                <span className="text-ui-xl font-black text-foreground tracking-tight uppercase truncate">
+                    {result.computerName}
+                </span>
             </div>
 
             {result.flavor === 'windowsEncrypted' && result.password === null && (
