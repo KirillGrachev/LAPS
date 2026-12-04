@@ -85,9 +85,6 @@ export function useLapsSearch() {
                 const info = await tauriInvoke<LapsInfo>('search_computer', { query });
                 if (seq !== requestSeq.current || epoch !== sessionEpoch) return;
                 setResult(info);
-                toast.success(t('search.resultTitle') + ': ' + info.computerName, {
-                    id: 'search-result',
-                });
             } catch (err) {
                 if (seq !== requestSeq.current || epoch !== sessionEpoch) return;
                 setResult(null);

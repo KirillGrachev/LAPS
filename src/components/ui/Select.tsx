@@ -153,7 +153,7 @@ export function Select<T extends string | number>({
                     setOpen((value) => !value);
                 }}
                 onKeyDown={onTriggerKeyDown}
-                className="relative w-full h-[40px] rounded-[10px] border border-border bg-input px-3 flex items-center justify-between gap-2 text-left text-ui-base font-semibold text-foreground outline-none transition-colors focus-visible:ring-2 focus-visible:ring-primary/30 disabled:opacity-60 disabled:cursor-not-allowed"
+                className="relative w-full h-[40px] rounded-[10px] bg-input px-3 flex items-center justify-between gap-2 text-left text-ui-base font-semibold text-foreground outline-none transition-colors disabled:opacity-60 disabled:cursor-not-allowed"
             >
                 <span className="truncate">{selected?.label ?? ''}</span>
                 <ChevronDown

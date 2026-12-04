@@ -10,7 +10,8 @@ export function ExpirationStatusLine({ result }: { result: LapsInfo }) {
 
     if (status.kind === 'notSet') {
         return (
-            <span className="text-ui-label font-bold text-muted-foreground">
+            <span className="inline-flex items-center gap-1.5 text-ui-label font-bold text-muted-foreground">
+                <Clock size={12} className="shrink-0" />
                 {t('search.expirationStatus.resetPending')}
             </span>
         );
