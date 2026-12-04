@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { RefreshCcw, Settings, Loader2, Info } from '../ui/icons';
+import { RefreshCcw, Loader2, Info } from '../ui/icons';
 import { Button } from '../ui/Button';
 import { DateTimePicker } from '../ui/DateTimePicker';
 import { ConfirmDialog } from '../ui/ConfirmDialog';
@@ -39,11 +39,6 @@ export function ExpirationForm({ result, isRotating, rotationKind, onRotate }: E
 
     return (
         <div className="w-full bg-surface rounded-2xl p-5 flex flex-col gap-4">
-            <div className="flex items-center gap-2 text-ui-sm font-black text-muted-foreground uppercase tracking-tight">
-                <Settings size={20} className="text-primary" />
-                {t('search.rotation.title')}
-            </div>
-
             <div className="flex flex-col sm:flex-row gap-3">
                 <Button
                     type="button"

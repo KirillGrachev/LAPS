@@ -1,4 +1,3 @@
-import { Clock } from '../ui/icons';
 import type { LapsInfo } from '../../types';
 import { useTranslation } from '../../i18n/index.tsx';
 import { expirationStatus, formatDateTime } from '../../lib/format';
@@ -10,8 +9,7 @@ export function ExpirationStatusLine({ result }: { result: LapsInfo }) {
 
     if (status.kind === 'notSet') {
         return (
-            <span className="inline-flex items-center gap-1.5 text-ui-label font-bold text-muted-foreground">
-                <Clock size={12} className="shrink-0" />
+            <span className="text-ui-label font-bold text-muted-foreground">
                 {t('search.expirationStatus.resetPending')}
             </span>
         );
@@ -31,10 +29,5 @@ export function ExpirationStatusLine({ result }: { result: LapsInfo }) {
         text = `${t('search.expirationStatus.expiresIn', { days: status.days })}, ${date}`;
     }
 
-    return (
-        <span className={`inline-flex items-center gap-1.5 text-ui-label font-bold ${color}`}>
-            <Clock size={12} className="shrink-0" />
-            {text}
-        </span>
-    );
+    return <span className={`text-ui-label font-bold ${color}`}>{text}</span>;
 }
