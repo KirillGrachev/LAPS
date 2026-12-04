@@ -135,7 +135,7 @@ export function DateTimePicker({
                 aria-expanded={open}
                 disabled={disabled}
                 onClick={() => setOpen((v) => !v)}
-                className="relative w-full h-[42px] rounded-[10px] border border-border bg-input pl-4 pr-10 text-center text-ui-md font-semibold text-foreground transition-colors focus:border-foreground/30 focus:outline-none disabled:opacity-60 disabled:cursor-not-allowed"
+                className="relative w-full h-[42px] rounded-[10px] bg-input pl-4 pr-10 text-center text-ui-md font-semibold text-foreground transition-colors focus:outline-none disabled:opacity-60 disabled:cursor-not-allowed"
             >
                 <span className={`block truncate ${parsed ? '' : 'text-muted-foreground'}`}>
                     {parsed ? formatDateTime(value, language) : t('search.expiration.placeholder')}
@@ -227,7 +227,7 @@ export function DateTimePicker({
                                     max={23}
                                     value={pad(hours)}
                                     onChange={(e) => onHours(e.target.value)}
-                                    className="time-input w-12 h-9 rounded-[8px] border border-border text-center text-ui-base font-black text-foreground outline-none focus:border-foreground/30 [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
+                                    className="time-input w-12 h-9 rounded-[8px] bg-input text-center text-ui-base font-black text-foreground outline-none [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
                                     aria-label="HH"
                                 />
                                 <span className="text-foreground font-black">:</span>
@@ -237,7 +237,7 @@ export function DateTimePicker({
                                     max={59}
                                     value={pad(minutes)}
                                     onChange={(e) => onMinutes(e.target.value)}
-                                    className="time-input w-12 h-9 rounded-[8px] border border-border text-center text-ui-base font-black text-foreground outline-none focus:border-foreground/30 [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
+                                    className="time-input w-12 h-9 rounded-[8px] bg-input text-center text-ui-base font-black text-foreground outline-none [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
                                     aria-label="MM"
                                 />
                             </div>

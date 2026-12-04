@@ -267,7 +267,6 @@ export function SettingsTab({ preAuth = false, onBackToLogin }: SettingsTabProps
                                 id="testMode"
                                 checked={draft.testMode}
                                 onChange={(value) => void handleTestMode(value)}
-                                disabled={testModeBusy}
                                 ariaLabel={t('settings.ad.testModeLabel')}
                                 tone="amber"
                             />

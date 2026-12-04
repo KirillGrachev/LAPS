@@ -1,10 +1,12 @@
 import { HTMLAttributes, TdHTMLAttributes, ThHTMLAttributes, forwardRef } from 'react';
 
-const Table = forwardRef<HTMLTableElement, HTMLAttributes<HTMLTableElement>>(({ className = '', ...props }, ref) => (
-    <div className="overflow-x-auto w-full pb-1">
-        <table ref={ref} className={`w-full border-collapse text-ui-base min-w-[860px] ${className}`} {...props} />
-    </div>
-));
+const Table = forwardRef<HTMLTableElement, HTMLAttributes<HTMLTableElement> & { wrapperClassName?: string }>(
+    ({ className = '', wrapperClassName = 'overflow-x-auto w-full pb-1', ...props }, ref) => (
+        <div className={wrapperClassName}>
+            <table ref={ref} className={`w-full border-collapse text-ui-base min-w-full ${className}`} {...props} />
+        </div>
+    ),
+);
 Table.displayName = 'Table';
 
 const TableHeader = forwardRef<HTMLTableSectionElement, HTMLAttributes<HTMLTableSectionElement>>(

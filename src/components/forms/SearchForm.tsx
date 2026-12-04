@@ -64,7 +64,7 @@ export function SearchForm({
                         onChange={(e) => setQuery(e.target.value)}
                         onKeyDown={handleKeyDown}
                         disabled={isDisabled}
-                        className="w-full h-[40px] font-bold text-center disabled:opacity-75 disabled:cursor-not-allowed"
+                        className="w-full h-[56px] sm:h-[64px] text-ui-md font-bold text-center disabled:opacity-75 disabled:cursor-not-allowed"
                         placeholder={translate('search.computerNamePlaceholder')}
                         autoComplete="off"
                         autoCorrect="off"
@@ -83,7 +83,7 @@ export function SearchForm({
                             onClear?.();
                             setQuery('');
                         }}
-                        className="border-destructive/30 text-red-500 hover:bg-red-500/10 h-[40px] sm:h-[44px] sm:px-4 font-bold transition-all shadow-sm w-full sm:w-[220px] sm:min-w-[220px] sm:max-w-[220px] mt-1 sm:mt-0 overflow-hidden flex items-center justify-center gap-3"
+                        className="border-destructive/30 text-red-500 hover:bg-red-500/10 h-[56px] sm:h-[64px] sm:px-6 font-bold transition-all shadow-sm w-full sm:w-[220px] sm:min-w-[220px] sm:max-w-[220px] mt-1 sm:mt-0 overflow-hidden flex items-center justify-center gap-3"
                     >
                         <X className="w-5 h-5" />
                         <span>{translate('app.clear')}</span>
@@ -92,7 +92,7 @@ export function SearchForm({
                     <Button
                         type="submit"
                         disabled={isDisabled || !query.trim()}
-                        className="bg-primary hover:bg-primary-hover text-primary-foreground h-[40px] sm:h-[44px] sm:px-4 font-bold transition-all shadow-sm w-full sm:w-[220px] sm:min-w-[220px] sm:max-w-[220px] mt-1 sm:mt-0 overflow-hidden flex items-center justify-center"
+                        className="bg-primary hover:bg-primary-hover text-primary-foreground h-[56px] sm:h-[64px] sm:px-6 font-bold transition-all shadow-sm w-full sm:w-[220px] sm:min-w-[220px] sm:max-w-[220px] mt-1 sm:mt-0 overflow-hidden flex items-center justify-center"
                     >
                         <AnimatePresence mode="wait" initial={false}>
                             {isSearching ? (

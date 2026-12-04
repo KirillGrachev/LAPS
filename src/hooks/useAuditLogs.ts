@@ -12,7 +12,7 @@ export function useAuditLogs() {
     const [logs, setLogs] = useState<AuditEvent[]>([]);
     const [total, setTotal] = useState(0);
     const [page, setPage] = useState(0);
-    const [isLoading, setIsLoading] = useState(false);
+    const [isLoading, setIsLoading] = useState(true);
     const [error, setError] = useState<string | null>(null);
     const requestId = useRef(0);
 

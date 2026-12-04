@@ -22,7 +22,7 @@ test('тестовый режим: вход, поиск пароля и журн
     await page.goto('/');
     await page.getByRole('button', { name: 'Войти' }).click();
 
-    await expect(page.getByText('Поиск компьютера')).toBeVisible();
+    await expect(page.getByPlaceholder(/ИМЯ, FQDN ИЛИ IP/)).toBeVisible();
     await page.getByPlaceholder(/ИМЯ, FQDN ИЛИ IP/).fill('WS01');
     await page.getByRole('button', { name: 'Найти' }).click();
 
