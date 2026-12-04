@@ -9,7 +9,7 @@ export function ExpirationStatusLine({ result }: { result: LapsInfo }) {
 
     if (status.kind === 'notSet') {
         return (
-            <span className="text-ui-label font-bold text-muted-foreground">
+            <span className="text-ui-sm font-medium text-muted-foreground">
                 {t('search.expirationStatus.resetPending')}
             </span>
         );
@@ -29,5 +29,5 @@ export function ExpirationStatusLine({ result }: { result: LapsInfo }) {
         text = `${t('search.expirationStatus.expiresIn', { days: status.days })}, ${date}`;
     }
 
-    return <span className={`text-ui-label font-bold ${color}`}>{text}</span>;
+    return <span className={`text-ui-sm font-medium ${color}`}>{text}</span>;
 }
