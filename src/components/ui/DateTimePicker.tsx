@@ -13,7 +13,7 @@ import {
     startOfWeek,
 } from 'date-fns';
 import { ru as localeRU, enUS as localeEN } from 'date-fns/locale';
-import { ChevronLeft, ChevronRight } from './icons';
+import { Calendar, ChevronLeft, ChevronRight } from './icons';
 import { useTranslation } from '../../i18n/index.tsx';
 import { formatDateTime } from '../../lib/format';
 import { Button } from './Button';
@@ -135,8 +135,9 @@ export function DateTimePicker({
                 aria-expanded={open}
                 disabled={disabled}
                 onClick={() => setOpen((v) => !v)}
-                className="relative w-full h-[42px] rounded-[10px] bg-input px-4 text-center text-ui-md font-semibold text-foreground transition-colors focus:outline-none disabled:opacity-60 disabled:cursor-not-allowed"
+                className="relative w-full h-[42px] rounded-[10px] bg-input px-4 flex items-center justify-center gap-2 text-ui-md font-semibold text-foreground transition-colors focus:outline-none disabled:opacity-60 disabled:cursor-not-allowed"
             >
+                <Calendar size={18} className="text-muted-foreground" />
                 <span className={`block truncate ${parsed ? '' : 'text-muted-foreground'}`}>
                     {parsed ? formatDateTime(value, language) : t('search.expiration.placeholder')}
                 </span>

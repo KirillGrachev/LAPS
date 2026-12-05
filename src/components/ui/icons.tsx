@@ -47,7 +47,6 @@ function createStrokeIcon(children: ReactNode): IconComponent {
 // Иконки, которые уже есть в наборе PhoneBook.
 export const ArrowLeft = createIcon('arrow-left');
 export const ArrowRight = createIcon('arrow-right');
-export const Copy = createIcon('copy');
 export const Monitor = createIcon('monitor');
 export const Moon = createIcon('moon');
 const Refresh = createIcon('refresh');
@@ -76,18 +75,59 @@ export const X = createStrokeIcon(
     </>,
 );
 
+// Крупные функциональные иконки: рисуем stroke-SVG, а не CSS-маску,
+// чтобы они оставались чёткими на маленьком размере.
+export const Copy = createStrokeIcon(
+    <>
+        <rect x="9" y="9" width="11" height="11" rx="2" />
+        <path d="M5 15V5a2 2 0 0 1 2-2h10" />
+    </>,
+);
+export const Calendar = createStrokeIcon(
+    <>
+        <rect x="3" y="4" width="18" height="17" rx="2" />
+        <path d="M16 2v4M8 2v4M3 10h18" />
+    </>,
+);
+export const CalendarClock = createIcon('calendar-clock');
+export const CheckCircle2 = createStrokeIcon(
+    <>
+        <circle cx="12" cy="12" r="9" />
+        <path d="m8 12 3 3 5-6" />
+    </>,
+);
+export const Clock = createStrokeIcon(
+    <>
+        <circle cx="12" cy="12" r="9" />
+        <path d="M12 7v5l3 2" />
+    </>,
+);
+export const Eye = createStrokeIcon(
+    <>
+        <path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z" />
+        <circle cx="12" cy="12" r="3" />
+    </>,
+);
+export const EyeOff = createStrokeIcon(
+    <>
+        <path d="M3 3l18 18" />
+        <path d="M10.6 10.6a2 2 0 0 0 2.8 2.8" />
+        <path d="M9.9 5.2A10.9 10.9 0 0 1 12 5c6.5 0 10 7 10 7a18 18 0 0 1-2.1 3.1" />
+        <path d="M6.6 6.6C3.6 8.6 2 12 2 12s3.5 7 10 7a10.9 10.9 0 0 0 4.1-.8" />
+    </>,
+);
+export const XCircle = createStrokeIcon(
+    <>
+        <circle cx="12" cy="12" r="9" />
+        <path d="m9 9 6 6M15 9l-6 6" />
+    </>,
+);
+
 // Дополнительные иконки из присланного листа.
 export const AlertTriangle = createIcon('alert-triangle');
 export const ArrowBigUp = createIcon('arrow-big-up');
-export const Calendar = createIcon('calendar');
-export const CalendarClock = createIcon('calendar-clock');
-export const CheckCircle2 = createIcon('check-circle');
-export const Clock = createIcon('clock');
-export const Eye = createIcon('eye');
-export const EyeOff = createIcon('eye-off');
 export const FolderOpen = createIcon('folder-open');
 export const Globe = createIcon('globe');
 export const Menu = createIcon('menu');
 export const ScrollText = createIcon('scroll-text');
 export const Sparkles = createIcon('sparkles');
-export const XCircle = createIcon('x-circle');

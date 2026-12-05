@@ -118,9 +118,9 @@ export function PasswordResult({ result, copyPassword }: PasswordResultProps) {
                                 title={isVisible ? t('app.hide') : t('app.show')}
                             >
                                 {isVisible ? (
-                                    <EyeOff size={22} strokeWidth={2.2} />
+                                    <EyeOff size={26} strokeWidth={2.2} />
                                 ) : (
-                                    <Eye size={22} strokeWidth={2.2} />
+                                    <Eye size={26} strokeWidth={2.2} />
                                 )}
                             </button>
                         )}
@@ -144,7 +144,7 @@ export function PasswordResult({ result, copyPassword }: PasswordResultProps) {
                                     transition={{ duration: 0.16 }}
                                     className="flex items-center gap-2 justify-center"
                                 >
-                                    <CheckCircle2 size={20} strokeWidth={3} />
+                                    <CheckCircle2 size={24} strokeWidth={3} />
                                     <span className="whitespace-nowrap">{t('app.ready')}</span>
                                 </motion.div>
                             ) : (
@@ -156,7 +156,7 @@ export function PasswordResult({ result, copyPassword }: PasswordResultProps) {
                                     transition={{ duration: 0.16 }}
                                     className="flex items-center gap-2 justify-center"
                                 >
-                                    <Copy size={20} strokeWidth={3} />
+                                    <Copy size={24} strokeWidth={3} />
                                     <span className="whitespace-nowrap">{t('search.copyBtn')}</span>
                                 </motion.div>
                             )}
