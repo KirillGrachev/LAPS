@@ -6,6 +6,8 @@
 //! в `%APPDATA%\KMAruda LAPS`.
 
 use std::fs;
+use std::sync::{Mutex, OnceLock};
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager, PhysicalPosition, PhysicalSize, Window};
@@ -13,8 +15,10 @@ use tauri::{AppHandle, Manager, PhysicalPosition, PhysicalSize, Window};
 use crate::state::AppState;
 
 const STATE_FILE: &str = "window.json";
+const FALLBACK_WIDTH: f64 = 980.0;
+const FALLBACK_HEIGHT: f64 = 720.0;
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 struct SavedWindowState {
     width: u32,
     height: u32,
@@ -23,69 +27,149 @@ struct SavedWindowState {
     maximized: bool,
 }
 
-/// Восстанавливает размер/позицию до показа окна.
-pub fn restore(app: &AppHandle) {
-    let Some(window) = app.get_webview_window(crate::MAIN_WINDOW) else {
+#[derive(Debug, Clone, Copy)]
+struct NormalBounds {
+    width: u32,
+    height: u32,
+    x: i32,
+    y: i32,
+}
+
+static NORMAL_BOUNDS: OnceLock<Mutex<Option<NormalBounds>>> = OnceLock::new();
+
+fn normal_bounds() -> &'static Mutex<Option<NormalBounds>> {
+    NORMAL_BOUNDS.get_or_init(|| Mutex::new(None))
+}
+
+fn remember(bounds: NormalBounds) {
+    if let Ok(mut slot) = normal_bounds().lock() {
+        *slot = Some(bounds);
+    }
+}
+
+fn last_normal() -> Option<NormalBounds> {
+    normal_bounds().lock().ok().and_then(|slot| *slot)
+}
+
+/// Запоминает границы окна, пока оно не развёрнуто и не fullscreen.
+pub fn track(window: &Window) {
+    if window.is_maximized().unwrap_or(false) || window.is_fullscreen().unwrap_or(false) {
+        return;
+    }
+    let (Ok(size), Ok(position)) = (window.inner_size(), window.outer_position()) else {
         return;
     };
+    remember(NormalBounds {
+        width: size.width,
+        height: size.height,
+        x: position.x,
+        y: position.y,
+    });
+}
+
+/// Восстанавливает нормальные границы до показа окна. Возвращает `true`,
+/// если после показа окно нужно развернуть.
+pub fn restore(app: &AppHandle) -> bool {
+    let Some(window) = app.get_webview_window(crate::MAIN_WINDOW) else {
+        return false;
+    };
     let Some(state) = app.try_state::<AppState>() else {
-        return;
+        return false;
     };
     let path = state.config_dir.join(STATE_FILE);
     let Ok(raw) = fs::read(&path) else {
-        return;
+        return false;
     };
     let Ok(saved) = serde_json::from_slice::<SavedWindowState>(&raw) else {
-        return;
+        return false;
     };
-    if saved.width < 400 || saved.height < 300 {
-        return;
+    if saved.width < 900 || saved.height < 680 {
+        return false;
     }
 
-    let _ = window.set_size(tauri::Size::Physical(PhysicalSize::new(
-        saved.width,
-        saved.height,
-    )));
+    let monitors = window.available_monitors().unwrap_or_default();
+    // Старые версии могли сохранить размер уже развёрнутого окна. Если
+    // «нормальный» размер совпадает с экраном, берём дефолт, иначе после
+    // восстановления получится огромное окно без состояния maximized.
+    let looks_like_maximized = saved.maximized
+        && monitors.iter().any(|monitor| {
+            let size = monitor.size();
+            saved.width >= size.width.saturating_sub(32)
+                && saved.height >= size.height.saturating_sub(80)
+        });
 
-    // Позиция могла быть сохранена на мониторе, который уже отключён.
-    // Восстанавливаем её только если окно пересекается с доступным экраном,
-    // иначе центрируем: иначе окно открывается за пределами рабочего стола.
-    let intersects = window
-        .available_monitors()
-        .map(|monitors| {
-            monitors.iter().any(|monitor| {
-                let origin = monitor.position();
-                let size = monitor.size();
-                let left = i64::from(origin.x);
-                let top = i64::from(origin.y);
-                let right = left + i64::from(size.width);
-                let bottom = top + i64::from(size.height);
-                let window_right = i64::from(saved.x) + i64::from(saved.width);
-                let window_bottom = i64::from(saved.y) + i64::from(saved.height);
-                i64::from(saved.x) < right
-                    && window_right > left
-                    && i64::from(saved.y) < bottom
-                    && window_bottom > top
-            })
-        })
-        .unwrap_or(true);
-
-    if intersects {
-        let _ = window.set_position(tauri::Position::Physical(PhysicalPosition::new(
-            saved.x, saved.y,
-        )));
-    } else {
-        tracing::warn!(
-            x = saved.x,
-            y = saved.y,
-            "сохранённая позиция окна вне доступных мониторов - центрирую"
-        );
+    let normal = if looks_like_maximized {
+        let _ = window.set_size(tauri::Size::Logical(tauri::LogicalSize {
+            width: FALLBACK_WIDTH,
+            height: FALLBACK_HEIGHT,
+        }));
         let _ = window.center();
-    }
+        NormalBounds {
+            width: FALLBACK_WIDTH as u32,
+            height: FALLBACK_HEIGHT as u32,
+            x: window.outer_position().map(|p| p.x).unwrap_or(0),
+            y: window.outer_position().map(|p| p.y).unwrap_or(0),
+        }
+    } else {
+        let _ = window.set_size(tauri::Size::Physical(PhysicalSize::new(
+            saved.width,
+            saved.height,
+        )));
 
-    if saved.maximized {
-        let _ = window.maximize();
-    }
+        // Монитор могли отключить: не открываем окно за пределами всех экранов.
+        let visible = monitors.iter().any(|monitor| {
+            let position = monitor.position();
+            let size = monitor.size();
+            let left = position.x as i64;
+            let top = position.y as i64;
+            let right = left + size.width as i64;
+            let bottom = top + size.height as i64;
+            (saved.x as i64) < right
+                && (saved.x as i64 + saved.width as i64) > left
+                && (saved.y as i64) < bottom
+                && (saved.y as i64 + saved.height as i64) > top
+        });
+
+        if visible || monitors.is_empty() {
+            let _ = window.set_position(tauri::Position::Physical(PhysicalPosition::new(
+                saved.x, saved.y,
+            )));
+            NormalBounds {
+                width: saved.width,
+                height: saved.height,
+                x: saved.x,
+                y: saved.y,
+            }
+        } else {
+            let _ = window.center();
+            NormalBounds {
+                width: saved.width,
+                height: saved.height,
+                x: window.outer_position().map(|p| p.x).unwrap_or(0),
+                y: window.outer_position().map(|p| p.y).unwrap_or(0),
+            }
+        }
+    };
+
+    remember(normal);
+    saved.maximized
+}
+
+/// Разворачивает окно только после того, как оно реально показано.
+pub fn maximize_after_show(app: AppHandle) {
+    std::thread::spawn(move || {
+        let Some(window) = app.get_webview_window(crate::MAIN_WINDOW) else {
+            return;
+        };
+        for _ in 0..70 {
+            if window.is_visible().unwrap_or(false) {
+                std::thread::sleep(Duration::from_millis(120));
+                let _ = window.maximize();
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    });
 }
 
 /// Сохраняет состояние при штатном закрытии окна.
@@ -93,18 +177,29 @@ pub fn save(window: &Window) {
     let Some(state) = window.app_handle().try_state::<AppState>() else {
         return;
     };
-    let Ok(size) = window.inner_size() else {
-        return;
+    let maximized = window.is_maximized().unwrap_or(false);
+    let bounds = if maximized {
+        last_normal()
+    } else {
+        let (Ok(size), Ok(position)) = (window.inner_size(), window.outer_position()) else {
+            return;
+        };
+        Some(NormalBounds {
+            width: size.width,
+            height: size.height,
+            x: position.x,
+            y: position.y,
+        })
     };
-    let Ok(position) = window.outer_position() else {
+    let Some(bounds) = bounds else {
         return;
     };
     let saved = SavedWindowState {
-        width: size.width,
-        height: size.height,
-        x: position.x,
-        y: position.y,
-        maximized: window.is_maximized().unwrap_or(false),
+        width: bounds.width,
+        height: bounds.height,
+        x: bounds.x,
+        y: bounds.y,
+        maximized,
     };
     let Ok(raw) = serde_json::to_vec_pretty(&saved) else {
         return;

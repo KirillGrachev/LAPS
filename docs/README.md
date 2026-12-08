@@ -73,7 +73,7 @@ by generating PowerShell scripts, which tripped SIEM rules, needed the
 | Application | Windows 10/11 or Windows Server 2019+ with WebView2 Runtime |
 | Directory | Domain-joined machine, LDAPS (636) or StartTLS reachable |
 | Encrypted LAPS | Windows LAPS component, KDS decryption right, route to a domain controller |
-| Build | Node.js 20+, Rust 1.90+ (MSVC), Visual Studio Build Tools with C++ |
+| Build | Node.js 20+, Rust 1.92+ (MSVC), Visual Studio Build Tools with C++ |
 
 The Windows LAPS component ships with Windows 11 23H2+, and with Windows 10
 21H2/22H2, Windows Server 2019 and Windows Server 2022 after the
@@ -141,14 +141,17 @@ exact Win32/HRESULT diagnostic while expiration management keeps working.
   in `Zeroizing<String>` in process memory and is wiped at logout and exit.
 - AD transport is encrypted: LDAPS, or StartTLS forced for `ldap://`. Plain
   LDAP is rejected. Certificate verification is on unless explicitly disabled.
-- The decrypted API buffer is zeroized before it is freed. The password is then
-  held in IPC payloads, React state and the clipboard, which the app does not
-  control. Clipboard access goes through Rust (`arboard`): the WebView never
-  reads arbitrary clipboard content, auto-clear compares the value in the
-  backend, and a best-effort cleanup runs when the window closes.
-- Password fields never enter the audit journal; details carry the operation
-  mode, error codes and diagnostics. The journal is local plain text, editable
-  by a local administrator, and is not tamper-evident.
+- The decrypted API buffer and the Rust password copy are zeroized before they
+  are freed. The password still crosses IPC and lives in React state and the
+  clipboard, which the app does not fully control. Clipboard access goes through
+  Rust (`arboard`): the WebView never reads arbitrary clipboard content,
+  auto-clear compares the value in the backend, and a best-effort cleanup runs
+  when the window closes.
+- On Windows, `config.json` and the audit journal are encrypted with DPAPI in
+  the current user's context; a stolen file, backup or another Windows account
+  cannot read them. Password fields never enter the audit journal; details carry
+  the operation mode, error codes and diagnostics. The journal is not
+  tamper-evident and can be deleted.
 - No shell, no PowerShell and no `tauri-plugin-shell`. External links go through
   an allow-list (`http`, `https`, `mailto`) and the OS handler.
 

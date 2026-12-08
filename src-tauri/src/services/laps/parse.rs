@@ -17,6 +17,8 @@ use serde::Deserialize;
 use crate::services::ldap::NormalizedEntry;
 
 use super::model::{LapsFlavor, LapsInfo};
+use zeroize::Zeroizing;
+
 use super::time;
 
 /// LDAP-имена атрибутов.
@@ -64,10 +66,9 @@ struct WindowsLapsJson {
 }
 
 /// Данные открытого пароля Windows LAPS.
-#[derive(Debug, PartialEq, Eq)]
 pub struct WindowsPlainPassword {
     pub account_name: Option<String>,
-    pub password: String,
+    pub password: Zeroizing<String>,
     /// FILETIME момента обновления пароля (поле `t`).
     pub updated_at: Option<i64>,
 }
@@ -266,14 +267,15 @@ fn parse_windows_plain_utf16le(raw: &[u8]) -> Option<WindowsPlainPassword> {
     if raw.len() < 2 || !raw.len().is_multiple_of(2) {
         return None;
     }
-    let units: Vec<u16> = raw
-        .as_chunks::<2>()
-        .0
-        .iter()
-        .map(|pair| u16::from_le_bytes(*pair))
-        .collect();
-    let text = String::from_utf16_lossy(&units);
-    parse_windows_plain_json(text.trim_matches(['\0', '\u{feff}']).trim())
+    let units = Zeroizing::new(
+        raw.as_chunks::<2>()
+            .0
+            .iter()
+            .map(|pair| u16::from_le_bytes(*pair))
+            .collect::<Vec<u16>>(),
+    );
+    let text = Zeroizing::new(String::from_utf16_lossy(&units));
+    parse_windows_plain_json(text.as_str().trim_matches(['\0', '\u{feff}']).trim())
 }
 
 /// Разбор JSON из `msLAPS-Password`.
@@ -283,7 +285,7 @@ fn parse_windows_plain_utf16le(raw: &[u8]) -> Option<WindowsPlainPassword> {
 /// Совместимость с «TimeStamp» в десятичном виде.
 pub fn parse_windows_plain_json(raw: &str) -> Option<WindowsPlainPassword> {
     let parsed: WindowsLapsJson = serde_json::from_str(raw.trim()).ok()?;
-    let password = parsed.p.filter(|p| !p.is_empty())?;
+    let password = Zeroizing::new(parsed.p.filter(|p| !p.is_empty())?);
 
     let updated_at = parsed
         .t
@@ -341,12 +343,12 @@ pub fn build_laps_info(entry: &NormalizedEntry) -> LapsInfo {
         .text(ATTR_WIN_PASSWORD)
         .as_deref()
         .and_then(parse_windows_plain_json);
-    let legacy_password = entry.text(ATTR_LEGACY_PASSWORD);
+    let legacy_password = entry.text(ATTR_LEGACY_PASSWORD).map(Zeroizing::new);
     let encrypted_present = entry.has(ATTR_WIN_ENCRYPTED);
 
     let flavor = pick_flavor(
         windows_plain.as_ref(),
-        legacy_password.as_deref(),
+        legacy_password.as_ref().map(|password| password.as_str()),
         encrypted_present,
     );
 
@@ -436,7 +438,7 @@ mod tests {
         let raw = r#"{"n":"Administrator","t":"1d8161b41c41cde","p":"A6a3#7%eb!57be4a4B95Z4"}"#;
         let parsed = parse_windows_plain_json(raw).expect("валидный JSON");
         assert_eq!(parsed.account_name.as_deref(), Some("Administrator"));
-        assert_eq!(parsed.password, "A6a3#7%eb!57be4a4B95Z4");
+        assert_eq!(parsed.password.as_str(), "A6a3#7%eb!57be4a4B95Z4");
         assert_eq!(parsed.updated_at, Some(0x1d8161b41c41cde));
     }
 
@@ -451,7 +453,7 @@ mod tests {
     fn tolerates_long_field_names() {
         let raw = r#"{"Password":"secret123","TimeStamp":"133256448000000000"}"#;
         let parsed = parse_windows_plain_json(raw).expect("валидный JSON");
-        assert_eq!(parsed.password, "secret123");
+        assert_eq!(parsed.password.as_str(), "secret123");
         assert_eq!(parsed.updated_at, Some(133_256_448_000_000_000));
     }
 
@@ -466,7 +468,7 @@ mod tests {
     fn flavor_priority_prefers_windows_plain_over_legacy() {
         let plain = WindowsPlainPassword {
             account_name: None,
-            password: "new".into(),
+            password: Zeroizing::new("new".to_string()),
             updated_at: None,
         };
         assert_eq!(
@@ -491,7 +493,10 @@ mod tests {
         let info = build_laps_info(&entry);
         assert_eq!(info.computer_name, "WS01");
         assert_eq!(info.flavor, LapsFlavor::Legacy);
-        assert_eq!(info.password.as_deref(), Some("OldP@ssw0rd"));
+        assert_eq!(
+            info.password.as_ref().map(|password| password.as_str()),
+            Some("OldP@ssw0rd")
+        );
         assert!(info.expires_at.is_some());
         assert!(info.legacy_present);
         assert!(!info.windows_plain_present);
@@ -511,7 +516,10 @@ mod tests {
         ]);
         let info = build_laps_info(&entry);
         assert_eq!(info.flavor, LapsFlavor::WindowsPlain);
-        assert_eq!(info.password.as_deref(), Some("N3wP@ss!"));
+        assert_eq!(
+            info.password.as_ref().map(|password| password.as_str()),
+            Some("N3wP@ss!")
+        );
         assert_eq!(info.account_name.as_deref(), Some("Administrator"));
         assert!(info.updated_at.is_some());
         assert!(info.windows_plain_present);
@@ -668,7 +676,7 @@ mod tests {
         raw.extend(json.encode_utf16().flat_map(u16::to_le_bytes));
         raw.extend_from_slice(&[0, 0]);
         let parsed = parse_windows_plain_payload(&raw).expect("UTF-16LE JSON");
-        assert_eq!(parsed.password, "N3wP@ss!");
+        assert_eq!(parsed.password.as_str(), "N3wP@ss!");
         assert_eq!(parsed.account_name.as_deref(), Some("Administrator"));
         assert_eq!(parsed.updated_at, Some(0x1d8161b41c41cde));
     }
@@ -677,7 +685,7 @@ mod tests {
     fn parses_utf8_decrypted_payload_as_fallback() {
         let raw = br#"{"n":"LocalAdmin","p":"utf8-secret"}"#;
         let parsed = parse_windows_plain_payload(raw).expect("UTF-8 JSON");
-        assert_eq!(parsed.password, "utf8-secret");
+        assert_eq!(parsed.password.as_str(), "utf8-secret");
     }
 
     #[test]

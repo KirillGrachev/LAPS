@@ -143,6 +143,15 @@ fn split_bind_account(account: &str) -> (Option<&str>, &str) {
 /// нет маршрута к контроллеру домена, повреждённый блок) не является
 /// отказом операции: карточка возвращается без пароля с диагностикой.
 async fn laps_info_from_entry(
+    entry: &mut NormalizedEntry,
+    credentials: &DirectoryCredentials<'_>,
+) -> LapsInfo {
+    let info = laps_info_from_entry_inner(entry, credentials).await;
+    entry.scrub_laps_secrets();
+    info
+}
+
+async fn laps_info_from_entry_inner(
     entry: &NormalizedEntry,
     credentials: &DirectoryCredentials<'_>,
 ) -> LapsInfo {
@@ -159,7 +168,6 @@ async fn laps_info_from_entry(
         Ok(parsed) => parsed,
         Err(reason) => {
             tracing::warn!(
-                computer = %info.computer_name,
                 error = %reason,
                 "LAPS: заголовок msLAPS-EncryptedPassword не разобран"
             );
@@ -194,8 +202,7 @@ async fn laps_info_from_entry(
                 parsed.diagnostics
             );
             tracing::warn!(
-                computer = %info.computer_name,
-                error = %full_reason,
+                error = %reason,
                 "LAPS: шифрованный пароль не расшифрован"
             );
             info.decrypt_error = Some(full_reason);
@@ -239,7 +246,7 @@ pub async fn search_computer(
         COMPUTER_ATTRIBUTES.to_vec(),
     )
     .await;
-    let entries = match entries {
+    let mut entries = match entries {
         Ok(entries) => entries,
         Err(e) => {
             let _ = ldap.unbind().await;
@@ -254,7 +261,7 @@ pub async fn search_computer(
              стандартных контейнеров укажите точный Base DN в настройках."
         ))),
         1 => {
-            let info = laps_info_from_entry(&entries[0], credentials).await;
+            let info = laps_info_from_entry(&mut entries[0], credentials).await;
             ensure_password_readable(&info)?;
             info!(
                 computer = %info.computer_name,
@@ -265,8 +272,12 @@ pub async fn search_computer(
         }
         _ => {
             let names: Vec<String> = entries
-                .iter()
-                .map(|entry| build_laps_info(entry).computer_name)
+                .iter_mut()
+                .map(|entry| {
+                    let name = build_laps_info(entry).computer_name;
+                    entry.scrub_laps_secrets();
+                    name
+                })
                 .take(AMBIGUOUS_LIST_LIMIT)
                 .collect();
             Err(AppError::ComputerAmbiguous(names.join(", ")))
@@ -317,10 +328,10 @@ pub async fn rotate_password(
             return Err(e);
         }
     };
-    let entry = before.into_iter().next().ok_or_else(|| {
+    let mut entry = before.into_iter().next().ok_or_else(|| {
         AppError::ComputerNotFound(format!("объект {dn} не найден или перемещён"))
     })?;
-    let info_before = laps_info_from_entry(&entry, credentials).await;
+    let info_before = laps_info_from_entry(&mut entry, credentials).await;
 
     let mods = match build_rotation_mods(&info_before, mode) {
         Ok(mods) => mods,
@@ -354,7 +365,7 @@ pub async fn rotate_password(
     let _ = ldap.unbind().await;
 
     let info = match after.into_iter().next() {
-        Some(entry) => laps_info_from_entry(&entry, credentials).await,
+        Some(mut entry) => laps_info_from_entry(&mut entry, credentials).await,
         None => info_before,
     };
     info!(dn, mode = ?mode, "LAPS: срок истечения обновлён");
@@ -549,7 +560,7 @@ mod tests {
             operating_system: None,
             flavor: model::LapsFlavor::WindowsPlain,
             account_name: None,
-            password: Some("p".into()),
+            password: Some(zeroize::Zeroizing::new("p".to_string())),
             updated_at: None,
             expires_at: None,
             legacy_present: false,

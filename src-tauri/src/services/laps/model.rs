@@ -44,7 +44,7 @@ impl LapsFlavor {
 /// недоступен для чтения текущей учётной записью (шифрованное хранение
 /// или пустые атрибуты) - такие результаты возвращаются только вместе
 /// с типизированной ошибкой, но структура допускает `None` для полноты.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LapsInfo {
     /// DN объекта компьютера - идентификатор для последующих операций
@@ -60,8 +60,9 @@ pub struct LapsInfo {
     /// хранится в политике и недоступно из атрибутов).
     pub account_name: Option<String>,
     /// Пароль локального администратора (отсутствует для
-    /// `WindowsEncrypted` / `None`).
-    pub password: Option<String>,
+    /// `WindowsEncrypted` / `None`). Обёрнут в `Zeroizing`: Rust-копия
+    /// затирается при уничтожении карточки, даже если UI её уже получил.
+    pub password: Option<zeroize::Zeroizing<String>>,
     /// Момент обновления пароля (RFC 3339, локальное время), если известен.
     pub updated_at: Option<String>,
     /// Срок истечения пароля (RFC 3339, локальное время).

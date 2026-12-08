@@ -5,6 +5,7 @@ pub mod audit;
 pub mod config;
 pub mod laps;
 pub mod ldap;
+pub mod secure;
 
 /// Предпроверка WebView2 Runtime (только Windows): нативный диалог вместо
 /// «окна-зомби», когда интерфейс создать нечем.

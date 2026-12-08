@@ -18,6 +18,9 @@ const LS_AUDIT = 'kmaruda-laps-mock-audit';
 /** Сессия входа живёт только в памяти вкладки (как на бэкенде). */
 let mockSession: { actor: string; integrated: boolean } | null = null;
 
+/** In-memory замена буфера обмена: веб-версия не трогает системный буфер. */
+let mockClipboard = '';
+
 /** Тестовый режим из реального конфига (в desktop он не лежит в localStorage). */
 let mockTestMode = false;
 
@@ -41,6 +44,7 @@ const DEFAULT_CONFIG: AppConfig = {
 /** Сброс демо-сессии (переключение тестового режима, выход). */
 export function mockResetSession(): void {
     mockSession = null;
+    mockClipboard = '';
 }
 
 function loadConfig(): AppConfig {
@@ -311,19 +315,14 @@ export async function mockInvoke<T>(cmd: string, args?: Record<string, unknown>)
             }
         }
         case 'write_clipboard_text': {
-            await navigator.clipboard.writeText(String(args?.text ?? ''));
+            mockClipboard = String(args?.text ?? '');
             return undefined as T;
         }
         case 'clear_clipboard_if_equals': {
             const expected = String(args?.expected ?? '');
-            try {
-                const current = await navigator.clipboard.readText();
-                if (current !== expected) return false as T;
-                await navigator.clipboard.writeText('');
-                return true as T;
-            } catch {
-                return false as T;
-            }
+            if (mockClipboard !== expected) return false as T;
+            mockClipboard = '';
+            return true as T;
         }
         case 'note_password_copied': {
             if (!mockSession) fail('NOT_AUTHENTICATED', 'Требуется вход');

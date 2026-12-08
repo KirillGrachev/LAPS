@@ -5,17 +5,17 @@ description = "KMAruda LAPS — чтение паролей локальных �
 authors = ["Kirill Grachev"]
 license = "MIT"
 edition = "2021"
-rust-version = "1.90"
+rust-version = "1.92"
 
 [lib]
 name = "app_lib"
 crate-type = ["cdylib", "rlib"]
 
 [build-dependencies]
-tauri-build = { version = "2.6.2", features = [] }
+tauri-build = { version = "2.8.0", features = [] }
 
 [dependencies]
-tauri = { version = "2.11.2", features = [] }
+tauri = { version = "2.13.0", features = [] }
 tauri-plugin-single-instance = "2"
 tauri-plugin-opener = "2"
 
@@ -34,12 +34,15 @@ ldap3 = "0.11"
 # Gzip-архивация журнала аудита прошлых запусков (pure Rust, без OpenSSL).
 flate2 = "1"
 
+# Кодирование зашифрованных строк журнала (DPAPI на Windows).
+base64 = "0.22"
+
 # Дата/время: FILETIME AD (100-нс интервалы с 1601 г.) <-> RFC 3339,
 # локальный часовой пояс для отображения сроков действия паролей.
 time = { version = "0.3", features = ["formatting", "parsing", "local-offset", "macros"] }
 
 # Гарантированное затирание секретов (пароль bind-учётки) в памяти.
-zeroize = { version = "1", features = ["derive"] }
+zeroize = { version = "1", features = ["derive", "serde"] }
 
 # PNG-иконка окна (встраивается в бинарник, не зависит от кэша иконок Windows).
 image = { version = "0.25", default-features = false, features = ["png"] }
@@ -53,7 +56,7 @@ ldap3 = { version = "0.11", features = ["gssapi"] }
 # Версия webview2-com ОБЯЗАНА совпадать с версией, которую использует wry
 # (транзитивно через tauri): объект `webview.controller()` в `with_webview`
 # приходит из wry, и QueryInterface-приведения к ICoreWebView2SettingsN
-# компилируются только против того же экземпляра crate. wry 0.57 → 0.39.x.
+# компилируются только против того же экземпляра crate. wry 0.58 → 0.39.x.
 webview2-com = "0.39.1"
 # Trait `Interface` (метод .cast()) той же версии windows-core, на которой
 # собран webview2-com-sys 0.39 (windows-core 0.62). Отдельная зависимость:

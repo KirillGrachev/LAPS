@@ -9,13 +9,16 @@ use zeroize::Zeroizing;
 
 use crate::error::AppError;
 use crate::services::audit::current_actor;
+use crate::services::config::ConfigStore;
 use crate::state::AppState;
 
 use super::{run_blocking, AdSession};
 
 /// Запись в буфер обмена нативно, без разрешений WebView.
 ///
-/// Доступна только после входа: команда вызывается при копировании пароля.
+/// В обычном режиме доступна только после входа. В тестовом режиме сессия
+/// живёт во фронтенде, поэтому backend-сессии нет, но демо-пароль всё равно
+/// пишется в настоящий буфер через Rust, а не через Web Clipboard API.
 /// Значение запоминается в `AppState`, чтобы очистить буфер при закрытии
 /// приложения, если таймер автоочистки не успел.
 #[tauri::command]
@@ -23,7 +26,13 @@ pub async fn write_clipboard_text(
     state: State<'_, AppState>,
     text: String,
 ) -> Result<(), AppError> {
-    let _session = AdSession::gated(&state).await?;
+    let config_dir = state.config_dir.clone();
+    let test_mode = run_blocking(move || ConfigStore::load(&config_dir))
+        .await?
+        .test_mode;
+    if !test_mode {
+        let _session = AdSession::gated(&state).await?;
+    }
     if let Ok(mut guard) = state.clipboard_secret.lock() {
         *guard = Some(Zeroizing::new(text.clone()));
     }

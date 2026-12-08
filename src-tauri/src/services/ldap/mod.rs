@@ -27,6 +27,7 @@ use std::collections::HashMap;
 use ldap3::{Scope, SearchEntry, SearchResult};
 use serde::Serialize;
 use tracing::debug;
+use zeroize::Zeroize;
 
 use crate::error::AppError;
 
@@ -178,6 +179,28 @@ impl NormalizedEntry {
             .get(name)
             .and_then(|values| values.first())
             .map(|value| value.as_bytes().to_vec())
+    }
+
+    /// Затирает секретные атрибуты LAPS после построения карточки: в
+    /// `NormalizedEntry` иначе остаётся вторая копия пароля (или конверта)
+    /// до момента уничтожения записи.
+    pub fn scrub_laps_secrets(&mut self) {
+        for name in [
+            "ms-mcs-admpwd",
+            "mslaps-password",
+            "mslaps-encryptedpassword",
+        ] {
+            if let Some(mut values) = self.attrs.remove(name) {
+                for value in &mut values {
+                    value.zeroize();
+                }
+            }
+            if let Some(mut values) = self.bins.remove(name) {
+                for value in &mut values {
+                    value.zeroize();
+                }
+            }
+        }
     }
 
     /// Признак присутствия атрибута (с любым непустым значением).
