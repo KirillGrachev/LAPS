@@ -15,6 +15,13 @@ export function AboutTab() {
     const [showConfirm, setShowConfirm] = useState(false);
     const { t } = useTranslation();
     const env = useAppEnvironment();
+    const version = env?.version ?? __APP_VERSION__;
+    const releaseUrl = `https://github.com/KirillGrachev/LAPS/releases/tag/v${version}`;
+
+    const handleVersionClick = (e: React.MouseEvent) => {
+        e.preventDefault();
+        void system.openExternalUrl(releaseUrl);
+    };
 
     const handleDeveloperClick = (e: React.MouseEvent) => {
         e.preventDefault();
@@ -53,9 +60,13 @@ export function AboutTab() {
                         <span className="font-bold text-muted-foreground opacity-60 uppercase tracking-normal text-ui-caption leading-none">
                             {t('about.versionLabel')}
                         </span>
-                        <span className="font-black text-foreground text-ui-md leading-none">
-                            {env?.version ?? __APP_VERSION__}
-                        </span>
+                        <a
+                            href={releaseUrl}
+                            onClick={handleVersionClick}
+                            className="font-black text-foreground hover:text-primary transition-colors text-ui-md leading-none cursor-pointer"
+                        >
+                            {version}
+                        </a>
                     </div>
                     <div className="w-[1px] h-8 bg-border" />
                     <div className="flex flex-col items-center gap-1">
