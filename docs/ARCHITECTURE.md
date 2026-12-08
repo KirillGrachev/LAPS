@@ -113,9 +113,11 @@ flags, audit switch, clipboard timeout and the demo-mode flag. There are no
 secrets: the password is entered at every launch and lives only in the session.
 
 `ConfigStore::save` validates and normalizes input, then writes
-`config.json` atomically (temp file + rename). A corrupt file is moved to
-`config.json.corrupt` and defaults are used. `ldap://` URLs are normalized to a
-lower-case scheme with StartTLS forced. `appDirectoriesOverride` in
+`config.json` atomically (temp file + rename). On Windows the JSON is sealed with
+DPAPI for the current user before it is written; plaintext files from older
+builds are still read and are re-written encrypted on the next save. A corrupt
+file is moved to `config.json.corrupt` and defaults are used. `ldap://` URLs are
+normalized to a lower-case scheme with StartTLS forced. `appDirectoriesOverride` in
 `tauri.conf.json` points Tauri's app config/data/log APIs at
 `%APPDATA%\KMAruda LAPS`, and the WebView profile/cache at
 `%LOCALAPPDATA%\KMAruda LAPS`. Configuration and `window.json` live in the
@@ -134,20 +136,22 @@ available monitor is ignored and the window is centered.
 The Rust commands write the journal, not the UI: a search, a failed search, a
 rotation, a rotation failure, a copy marker, sign-in, sign-out, a saved
 configuration and a connection test each append a fixed-width line to
-`logs\audit.log`. Appends, rotation and reads are serialized by a mutex; the
-file is not fsynced per line, and a flush runs on window close. Passwords never
-enter the record; details carry the operation mode, an error code or a bounded
-diagnostic string.
+`logs\audit.log`. On Windows every line is sealed with DPAPI for the current user
+before it is written; legacy plaintext lines remain readable. Appends, rotation
+and reads are serialized by a mutex; the file is not fsynced per line, and a
+flush runs on window close. Passwords never enter the record; details carry the
+operation mode, an error code or a bounded diagnostic string.
 
 The file is rotated like `latest.log`: the previous run is gzipped at startup,
 an oversized live file (10 MiB) is rotated mid-run, and at most 14 archives are
-kept. Reading merges the live file and all archives, newest first, with
-offset pagination for the UI. The application log is a separate daily
-`logs\app.log.YYYY-MM-DD` file; the diagnostics command copies both journals,
-`config.json` and `window.json` into a bundle. This is a local operational
-journal, not a tamper-evident compliance log: a local administrator can edit it,
-audit can be switched off, and write failures are logged but do not fail the
-operation.
+kept. Reading decrypts the live file and all archives, merges them newest first,
+and paginates for the UI. The application log is a separate daily
+`logs\app.log.YYYY-MM-DD` file; release builds keep only warnings/errors there so
+it does not accumulate account names and DNs. The diagnostics command copies both
+journals, `config.json` and `window.json` into a bundle. Audit is a local
+operational journal, not a tamper-evident compliance log: a local administrator
+can delete it, audit can be switched off, and write failures are logged but do
+not fail the operation.
 
 ### Frontend (`src/`)
 

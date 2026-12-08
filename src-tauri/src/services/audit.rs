@@ -5,18 +5,19 @@
 //! выдерживает никакой проверки безопасником. Здесь каждая операция
 //! чтения/сброса пароля журналируется на бэкенде до возврата результата.
 //!
-//! Формат файла - **читаемые человеком строки фиксированной ширины**
-//! (журнал открывают в нотпаде и читают глазами, а не парсят скриптами):
+//! Формат файла - строки фиксированной ширины, зашифрованные DPAPI
+//! (Windows, контекст текущего пользователя) и закодированные в base64:
 //!
 //! ```text
+//! # KMAruda LAPS audit log
 //! # время | действие | код | компьютер | тип LAPS | субъект | подробности
-//! 2026-10-05 13:42:07.123 +03:00 | search           | OK               | WS01               | windows_plain     | KMARUDA\ivanov@HELP-01
-//! 2026-10-05 13:44:02.008 +03:00 | search_failed    | COMPUTER_NOT_FOUND | ws99             | -                 | KMARUDA\ivanov@HELP-01 | Компьютер не найден…
+//! KMENC1:<base64 DPAPI>
 //! ```
 //!
-//! Колонки разделены ` | `; подробности (могут содержать что угодно) -
-//! всегда последняя колонка, при записи в них заменяется ` | ` на ` / `.
-//! Старые строки и битые данные пропускаются при чтении без падения.
+//! Внутри зашифрованной строки колонки разделены ` | `; подробности
+//! (могут содержать что угодно) - всегда последняя колонка, при записи
+//! в них заменяется ` | ` на ` / `. Старые незашифрованные строки и битые
+//! данные читаются/пропускаются без падения.
 //!
 //! Ротация в стиле Minecraft `latest.log`: каждый запуск приложения
 //! пишет живой `audit.log`, а при старте файл прошлого запуска пакуется
@@ -39,8 +40,10 @@ use flate2::Compression;
 
 use serde::{Deserialize, Serialize};
 use tracing::warn;
+use zeroize::Zeroizing;
 
 use crate::error::AppError;
+use crate::services::secure;
 
 /// Префикс/суффикс имени gzip-архива прошлых запусков:
 /// `audit-2026-10-05-134207.log.gz` (как latest.log в Minecraft: текущий
@@ -207,10 +210,19 @@ fn format_line(event: &AuditEvent) -> String {
 /// Наследие rc-сборок: JSONL с тем же контрактом полей.
 /// Старые записи продолжают читаться (и в UI, и в пагинации).
 fn parse_line(line: &str) -> Option<AuditEvent> {
-    let line = line.trim_end();
-    if line.is_empty() || line.starts_with('#') {
+    let raw = line.trim_end();
+    if raw.is_empty() || raw.starts_with('#') {
         return None;
     }
+    let decrypted = match secure::open_text(raw) {
+        Ok(Some(text)) => text,
+        Ok(None) => Zeroizing::new(raw.to_string()),
+        Err(e) => {
+            warn!(error = %e, "пропущена нерасшифрованная строка журнала аудита");
+            return None;
+        }
+    };
+    let line = decrypted.as_str();
     if line.starts_with('{') {
         return serde_json::from_str::<AuditEvent>(line).ok();
     }
@@ -313,7 +325,9 @@ impl AuditLogger {
             writeln!(file, "{FILE_HEADER}")
                 .map_err(|e| AppError::Audit(format!("не удалось записать шапку: {e}")))?;
         }
-        writeln!(file, "{}", format_line(event))
+        let line = Zeroizing::new(format_line(event));
+        let sealed = secure::seal_text(&line)?;
+        writeln!(file, "{sealed}")
             .map_err(|e| AppError::Audit(format!("не удалось записать в {LOG_FILE}: {e}")))?;
         // Не делаем fsync на каждую строку: это дорого при массовых операциях.
         // Данные уходят в ОС-кэш, а штатное закрытие вызывает flush().
@@ -595,11 +609,9 @@ mod tests {
     }
 
     #[test]
-    /// Шапка + одна запись.
-    /// Читаемый вид: дата, время и смещение - раздельно, колонки ровные.
-    /// Разделитель внутри подробностей нейтрализован.
-    /// Круговой прогон: строка файла → событие → те же поля.
-    fn file_lines_are_human_readable_and_roundtrip() {
+    /// Шапка + одна запись. На Windows строка файла зашифрована DPAPI и не
+    /// содержит открытых имён; круговой прогон «файл → событие» сохраняет поля.
+    fn file_lines_are_encrypted_and_roundtrip() {
         let dir = temp_dir("format");
         let logger = AuditLogger::new(dir.clone());
         logger.append(AuditEvent {
@@ -617,15 +629,25 @@ mod tests {
         assert_eq!(lines.len(), 3);
         assert!(lines[0].starts_with('#'));
         let line = lines[2];
-        assert!(
-            line.starts_with("2026-10-05 13:42:07.123 +03:00 | "),
-            "{line}"
-        );
-        assert!(
-            line.contains("| search_failed    | COMPUTER_NOT_FOUND | ws99"),
-            "{line}"
-        );
-        assert!(!line.splitn(7, " | ").nth(6).unwrap().contains(" | "));
+        #[cfg(windows)]
+        {
+            assert!(line.starts_with(secure::ENCRYPTED_PREFIX), "{line}");
+            assert!(!line.contains("COMPUTER_NOT_FOUND"), "{line}");
+            assert!(!line.contains("ws99"), "{line}");
+            assert!(!line.contains("ivanov"), "{line}");
+        }
+        #[cfg(not(windows))]
+        {
+            assert!(
+                line.starts_with("2026-10-05 13:42:07.123 +03:00 | "),
+                "{line}"
+            );
+            assert!(
+                line.contains("| search_failed    | COMPUTER_NOT_FOUND | ws99"),
+                "{line}"
+            );
+            assert!(!line.splitn(7, " | ").nth(6).unwrap().contains(" | "));
+        }
 
         let parsed = parse_line(line).expect("разбор");
         assert_eq!(parsed.ts, "2026-10-05T13:42:07.123+03:00");
@@ -640,6 +662,15 @@ mod tests {
         );
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn reads_legacy_plaintext_lines() {
+        let line = "2026-10-05 13:42:07.123 +03:00 | search           | OK               | WS01               | windows_plain     | KMARUDA\\ivanov@HELP-01";
+        let parsed = parse_line(line).expect("legacy plaintext");
+        assert_eq!(parsed.target, "WS01");
+        assert_eq!(parsed.actor, "KMARUDA\\ivanov@HELP-01");
+        assert_eq!(parsed.action, AuditAction::Search);
     }
 
     #[test]

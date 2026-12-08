@@ -6,7 +6,7 @@
 | --- | --- | --- |
 | Windows | 10/11 or Server 2019+ | The app targets WebView2; packaging is Windows-only |
 | Node.js | 20 or newer (22 in CI) | npm ships with it |
-| Rust | 1.90 or newer, MSVC toolchain | `rustup default stable-x86_64-pc-windows-msvc` |
+| Rust | 1.92 or newer, MSVC toolchain | `rustup default stable-x86_64-pc-windows-msvc` |
 | Visual Studio Build Tools | 2022, "Desktop development with C++" | Includes the Windows 10/11 SDK and MSVC v143 |
 | WebView2 Runtime | Evergreen | Present on current Windows; the installer also bundles a bootstrapper |
 | NSIS | fetched by Tauri | No manual install; Tauri downloads the tooling on the first bundle |

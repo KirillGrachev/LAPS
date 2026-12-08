@@ -21,6 +21,12 @@ computer name, LAPS flavour, actor (`DOMAIN\user@WORKSTATION` or the sign-in
 account) and a bounded diagnostic string. LAPS passwords, sign-in passwords and
 tokens are never written there.
 
+On Windows, `config.json` and every audit journal line (live and archived) are
+encrypted with DPAPI for the current Windows user before they are written. A
+copied file, backup or another Windows account cannot read them. Window state
+and the application log are not encrypted; release builds keep only
+warnings/errors in the application log and it contains no passwords.
+
 ## What leaves the machine
 
 Only LDAP traffic to the configured controller. The application does not call
@@ -31,17 +37,19 @@ open in the default browser through a scheme allow-list (`http`, `https`,
 ## Memory and the clipboard
 
 The sign-in password is kept in `Zeroizing<String>` and wiped at logout and
-exit. The decrypted LAPS password exists in Rust memory, in the IPC payload, in
-React state and in the clipboard while the operator uses it. The OS may page or
-dump process memory; the app does not attempt to lock pages or block debuggers.
-Clipboard writes and the conditional auto-clear go through Rust, so the WebView
-never reads arbitrary clipboard content; a failed cleanup is reported in the UI,
-and a best-effort cleanup runs when the window closes.
+exit. The decrypted LAPS password exists in a zeroizing Rust copy, in the IPC
+payload, in React state and in the clipboard while the operator uses it. The Rust
+copy is wiped when the card is dropped, but the IPC/WebView copies are outside
+that guarantee. The OS may page or dump process memory; the app does not attempt
+to lock pages or block debuggers. Clipboard writes and the conditional auto-clear
+go through Rust, so the WebView never reads arbitrary clipboard content; a failed
+cleanup is reported in the UI, and a best-effort cleanup runs when the window
+closes.
 
 ## Test mode
 
 Test mode replaces domain commands with demo data, accepts any credentials,
-keeps its mock journal in browser `localStorage` and writes nothing to the
+keeps its mock journal in local application storage and writes nothing to the
 backend audit. It is visibly marked in the UI and should not be enabled on a
 production workstation.
 

@@ -70,22 +70,33 @@ pub fn run() {
                 "запуск KMAruda LAPS (native LDAP)"
             );
 
-            window_state::restore(app.handle());
+            let should_maximize = window_state::restore(app.handle());
             sanitize_main_window_size(app);
+            if let Some(window) = app.get_webview_window(MAIN_WINDOW) {
+                let native = window.as_ref().window();
+                window_state::track(&native);
+            }
             harden_main_webview(app);
             set_main_window_icon(app);
+            if should_maximize {
+                window_state::maximize_after_show(app.handle().clone());
+            }
             spawn_window_failsafe(app.handle().clone());
 
             Ok(())
         })
-        .on_window_event(|window, event| {
-            if matches!(event, tauri::WindowEvent::CloseRequested { .. }) {
+        .on_window_event(|window, event| match event {
+            tauri::WindowEvent::CloseRequested { .. } => {
                 if let Some(state) = window.try_state::<AppState>() {
                     state.audit.flush();
                     commands::system::clear_clipboard_if_secret(&state);
                 }
                 window_state::save(window);
             }
+            tauri::WindowEvent::Resized(_) | tauri::WindowEvent::Moved(_) => {
+                window_state::track(window);
+            }
+            _ => {}
         })
         .invoke_handler(tauri::generate_handler![
             commands::auth::login,
@@ -136,10 +147,13 @@ impl tracing_subscriber::fmt::time::FormatTime for LocalTimer {
 static LOG_GUARD: OnceLock<WorkerGuard> = OnceLock::new();
 
 fn init_tracing() {
+    // В release файловый лог не должен накапливать имена учётных записей,
+    // DN и URL: подробный журнал операций ведёт аудит (он зашифрован).
+    // Для разбора инцидента фильтр можно поднять через RUST_LOG.
     let default_filter = if cfg!(debug_assertions) {
         "app_lib=debug,info"
     } else {
-        "info"
+        "warn"
     };
     let filter =
         EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new(default_filter));
@@ -243,6 +257,9 @@ fn harden_main_webview(app: &tauri::App) {
     use windows::core::BOOL;
     use windows::Win32::Foundation::HWND;
     use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_TRANSITIONS_FORCEDISABLED};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        SetWindowDisplayAffinity, WDA_EXCLUDEFROMCAPTURE,
+    };
     use windows_core::Interface;
 
     let Some(window) = app.get_webview_window(MAIN_WINDOW) else {
@@ -268,6 +285,12 @@ fn harden_main_webview(app: &tauri::App) {
         };
         if let Err(error) = result {
             warn!(%error, "не удалось отключить DWM-переходы окна");
+        }
+        // Пароли не должны попадать на скриншоты и в трансляции экрана.
+        // Поддерживается Windows 10 2004+; на старых сборках просто warn.
+        let affinity = unsafe { SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE) };
+        if let Err(error) = affinity {
+            warn!(%error, "не удалось исключить окно из захвата экрана");
         }
     }
     let result = window.with_webview(|webview| unsafe {

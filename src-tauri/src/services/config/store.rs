@@ -11,8 +11,10 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use tracing::{info, warn};
+use zeroize::Zeroizing;
 
 use crate::error::AppError;
+use crate::services::secure;
 
 use super::model::{AppConfig, SaveConfigRequest};
 use super::validate::validate_request;
@@ -39,6 +41,14 @@ impl ConfigStore {
         let Ok(content) = fs::read_to_string(path) else {
             return AppConfig::default();
         };
+        let (content, was_encrypted) = match secure::open_text(&content) {
+            Ok(Some(text)) => (text, true),
+            Ok(None) => (Zeroizing::new(content), false),
+            Err(e) => {
+                warn!(error = %e, "config.json не расшифрован, использую значения по умолчанию");
+                return AppConfig::default();
+            }
+        };
         match serde_json::from_str::<AppConfig>(&content) {
             Ok(mut config) => {
                 // Безопасное значение по умолчанию: ldap:// всегда через
@@ -48,6 +58,16 @@ impl ConfigStore {
                 if config.ldap_url.to_ascii_lowercase().starts_with("ldap://") {
                     config.use_start_tls = true;
                 }
+                // Прозрачная миграция: старый plaintext-конфиг сразу
+                // перезаписываем зашифрованным, чтобы он не оставался открытым.
+                #[cfg(windows)]
+                if !was_encrypted {
+                    if let Err(error) = Self::write_atomic(path, &config) {
+                        warn!(%error, "не удалось зашифровать legacy config.json");
+                    }
+                }
+                #[cfg(not(windows))]
+                let _ = was_encrypted;
                 config
             }
             Err(e) => {
@@ -86,10 +106,13 @@ impl ConfigStore {
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent)?;
         }
-        let json = serde_json::to_string_pretty(config)
-            .map_err(|e| AppError::Internal(format!("сериализация конфигурации: {e}")))?;
+        let json = Zeroizing::new(
+            serde_json::to_string_pretty(config)
+                .map_err(|e| AppError::Internal(format!("сериализация конфигурации: {e}")))?,
+        );
+        let sealed = secure::seal_text(&json)?;
         let tmp = path.with_extension("json.tmp");
-        fs::write(&tmp, json)?;
+        fs::write(&tmp, sealed)?;
         fs::rename(&tmp, path)?;
         info!("конфигурация сохранена");
         Ok(())
@@ -125,6 +148,14 @@ mod tests {
         // ldap:// автоматически переводится на StartTLS.
         assert!(saved.use_start_tls);
 
+        #[cfg(windows)]
+        {
+            let raw = fs::read_to_string(ConfigStore::config_path(&dir)).expect("raw config");
+            assert!(raw.starts_with(crate::services::secure::ENCRYPTED_PREFIX));
+            assert!(!raw.contains("dc1.company.ru"));
+            assert!(!raw.contains("DC=company"));
+        }
+
         let loaded = ConfigStore::load(&dir).expect("load");
         assert_eq!(loaded.theme, "dark");
         assert_eq!(loaded.base_dn, "DC=company,DC=ru");
@@ -150,6 +181,30 @@ mod tests {
         let loaded = ConfigStore::load(&dir).expect("load");
         assert_eq!(loaded.ldap_url, "ldaps://dc2.company.ru");
         assert_eq!(loaded.theme, "light");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn reads_legacy_plaintext_config() {
+        let dir = std::env::temp_dir().join(format!("kmaruda-laps-plain-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+
+        let legacy = AppConfig {
+            ldap_url: "ldaps://dc1.company.ru".into(),
+            base_dn: "DC=company,DC=ru".into(),
+            ..AppConfig::default()
+        };
+        fs::write(
+            ConfigStore::config_path(&dir),
+            serde_json::to_string(&legacy).unwrap(),
+        )
+        .unwrap();
+
+        let loaded = ConfigStore::load(&dir).expect("load legacy");
+        assert_eq!(loaded.ldap_url, "ldaps://dc1.company.ru");
+        assert_eq!(loaded.base_dn, "DC=company,DC=ru");
 
         let _ = fs::remove_dir_all(&dir);
     }

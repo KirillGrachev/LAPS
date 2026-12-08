@@ -81,7 +81,10 @@ root. Keep the sign-in account separate from the engineer's day-to-day account.
 
 The configuration contains no secrets. The audit journal contains computer
 names, account identifiers and operation results; protect the profile folder
-accordingly.
+accordingly. On Windows, `config.json` and every audit line (live and archived)
+are encrypted with DPAPI for the current user, so they are not readable in
+Notepad or under another Windows account. The application log is not encrypted,
+but release builds keep only warnings/errors there.
 
 2.2 migrates the 2.1 data directory (`%APPDATA%\com.kmaruda.laps`) to
 `%APPDATA%\KMAruda LAPS` once on first launch: the directory is renamed, or
@@ -98,7 +101,8 @@ migrated and is not deleted.
 
 ## Test mode
 
-Test mode replaces domain commands with the in-browser demo data set. It is
+Test mode replaces domain commands with the built-in demo data set. It is
 visibly marked in the sidebar and in the audit tab, accepts any credentials,
 writes no backend audit and must not be used on a production workstation to
-"try" the app against a real domain.
+"try" the app against a real domain. Clipboard writes still go through Rust and
+use the real OS clipboard; only the domain data and audit journal are demo.

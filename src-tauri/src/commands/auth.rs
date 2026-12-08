@@ -43,7 +43,7 @@ pub struct SessionInfo {
 pub async fn login(
     state: State<'_, AppState>,
     account: Option<String>,
-    password: Option<String>,
+    password: Option<Zeroizing<String>>,
     sso: Option<bool>,
 ) -> Result<SessionInfo, AppError> {
     let config_dir = config_dir(&state).to_path_buf();
@@ -89,7 +89,7 @@ pub async fn login(
 
         let creds = DirectoryCredentials {
             bind_dn: Some(&account),
-            password: Some(&password),
+            password: Some(password.as_str()),
             ..base
         };
         let (mut ldap, _bind_ms) = open_session(&creds).await?;
@@ -99,7 +99,7 @@ pub async fn login(
             Some(machine) => format!("{account}@{machine}"),
             None => account.clone(),
         };
-        (actor, false, Some(account), Some(Zeroizing::new(password)))
+        (actor, false, Some(account), Some(password))
     };
 
     {

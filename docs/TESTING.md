@@ -62,7 +62,7 @@ delegated account:
 
 - Real KDS decryption and `lapsutil.dll` ABI behaviour on every Windows build.
 - LDAP server quirks (referrals, paging, size limits across controllers).
-- WebView2 rendering, DPI, clipboard permissions and screen readers.
+- WebView2 rendering, DPI and screen readers.
 - A compromised host, memory dumps and the pagefile.
 
 Record the domain, Windows build and controller in the pull request when a

@@ -59,7 +59,9 @@ Out of scope:
 
 - a compromised local administrator, domain controller or KDS root key;
 - memory dumps, the pagefile or a debugger attached to the process;
-- the clipboard after the password has been revealed, and screen capture;
+- the clipboard after the password has been revealed; the app requests
+  `WDA_EXCLUDEFROMCAPTURE` for its window, but cameras, external capture
+  hardware and debuggers remain out of scope;
 - denial of service from a hostile LDAP server that already controls the
   directory response;
 - test mode, which is visibly marked, accepts any credentials and writes no
@@ -85,18 +87,35 @@ Out of scope:
   explicit sign-in never falls back, so a password is not decrypted under an
   identity the operator did not choose. The API output buffer is zeroized before
   it is freed.
+- **Secret copies in Rust are minimized.** The sign-in password is deserialized
+  into `Zeroizing`, the LAPS password in `LapsInfo` is `Zeroizing`, and the LDAP
+  attribute map is scrubbed after the card is built; the native decryption buffer
+  is zeroized too. The IPC/WebView payload and clipboard copies remain outside
+  that guarantee.
 - **Clipboard access goes through Rust.** The WebView writes text through a
-  session-gated command and never reads arbitrary clipboard content: auto-clear
-  compares the value in the backend and removes it only when it still holds the
-  password; a best-effort cleanup also runs when the window closes. In the
-  browser demo the Clipboard API is used instead.
+  backend command (session-gated in normal mode) and never reads arbitrary
+  clipboard content: auto-clear compares the value in the backend and removes it
+  only when it still holds the password; a best-effort cleanup also runs when the
+  window closes. The browser preview uses an in-memory mock and never touches the
+  Web Clipboard API, so WebView2 does not show clipboard permission prompts.
+- **Local data is encrypted at rest.** On Windows, `config.json` and every audit
+  journal line (live and archived) are protected with DPAPI in the current user's
+  context before they touch disk; a stolen file, backup or another Windows
+  account cannot decrypt them. Legacy plaintext journals are still read so the
+  update does not lose history. The application log is operational and, in
+  release builds, records only warnings/errors so it does not accumulate account
+  names and DNs.
+- **The window is excluded from screen capture.** On Windows 10 2004+ the app
+  calls `SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE)`, so the window does
+  not appear in screenshots or screen sharing that uses the OS capture APIs.
+  Cameras, external capture hardware and debuggers are still out of scope.
 - **Audit is written by Rust commands**, not by the UI, for search, failures,
   rotation, copy, sign-in, sign-out, configuration and connection tests. It can
   be switched off in settings; turning it off is not itself audited. Write
   failures are logged as warnings and do not fail the operation. The journal and
   the application log live under `%APPDATA%\KMAruda LAPS\logs`; the diagnostics
   command copies them, `config.json` and `window.json` into a bundle. The journal
-  is local plain text and is not tamper-evident.
+  is encrypted but is not tamper-evident and can be deleted.
 - **No PowerShell or shell is executed.** `lapsutil.dll` is loaded by full path
   from the Windows directory; `open_external` uses an allow-list and the OS
   handler without a shell.
@@ -108,16 +127,23 @@ Out of scope:
   remove or block them; encrypted LAPS then cannot be decrypted and the card
   shows the exact diagnostic. The DLL is loaded by path, but its Authenticode
   signature is not verified by the application.
-- The plaintext password is copied from the native buffer into a Rust `String`,
-  crosses IPC, lives in React state and may sit in the clipboard. The
-  application zeroizes the native buffer only.
-- The audit journal is editable and deletable by a local administrator; audit
-  can be disabled. Forward it to a SIEM if audit is a compliance requirement.
+- The plaintext password is copied from the native buffer into a Rust
+  `Zeroizing<String>`, then crosses IPC, lives in React state and may sit in the
+  clipboard. The Rust copy and the native buffer are zeroized, but the WebView,
+  IPC serialization and clipboard copies are outside that guarantee.
+- DPAPI protects local data against other Windows users, offline disk access and
+  backups, not against malware or a debugger running inside the same user
+  session. A local administrator who can load the user's DPAPI keys or run code
+  as that user can decrypt the files. The audit journal is editable and deletable
+  and audit can be disabled; forward it to a SIEM if audit is a compliance
+  requirement.
 - The binary is not code-signed by default; verify the source/build and use your
   own certificate before enterprise distribution.
 - Test mode is available in release builds, accepts any credentials, returns
   demo passwords and writes no backend audit. It is clearly marked in the UI.
-- There is no re-authentication prompt before revealing a password, and no
-  OS-level screen-capture protection.
+- There is no re-authentication prompt before revealing a password. The window
+  is excluded from screen capture with `SetWindowDisplayAffinity` on Windows 10
+  2004+, but this is best-effort: cameras, external capture hardware, older
+  Windows builds and code running inside the user session are not covered.
 - A live-domain penetration test and an independent review have not been
   performed for this rewrite.
