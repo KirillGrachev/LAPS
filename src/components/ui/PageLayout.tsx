@@ -29,7 +29,11 @@ export function PageLayout({
     return (
         <TabWrapper id={id} className={`w-full h-full flex flex-col overflow-hidden ${className}`}>
             {title && (
-                <div className="bg-surface p-[20px] pl-[56px] lg:pl-[28px] text-foreground flex items-center justify-between shrink-0 transition-colors border-b border-border">
+                <div
+                    className={`bg-surface p-[20px] pl-[56px] lg:pl-[28px] text-foreground flex items-center justify-between shrink-0 transition-colors border-b border-border ${
+                        subtitle ? '' : 'h-[80px]'
+                    }`}
+                >
                     <div className="flex items-center gap-3 min-w-0">
                         {onBack && (
                             <button
@@ -37,9 +41,9 @@ export function PageLayout({
                                 onClick={onBack}
                                 aria-label={backLabel}
                                 title={backLabel}
-                                className="w-10 h-10 -ml-2 rounded-lg shrink-0 flex items-center justify-center text-muted-foreground hover:text-foreground hover:bg-foreground/5 transition-colors"
+                                className="w-8 h-8 -ml-2 rounded-lg shrink-0 flex items-center justify-center text-muted-foreground hover:text-foreground hover:bg-foreground/5 transition-colors"
                             >
-                                <ArrowLeft size={24} />
+                                <ArrowLeft size={20} />
                             </button>
                         )}
                         <div className="flex flex-col gap-1 min-w-0">
