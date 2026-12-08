@@ -104,7 +104,6 @@ export const en = {
         emptyText: 'Password operations will appear here',
         loadMoreBtn: 'More',
         shownOf: 'Showing {{shown}} of {{total}}',
-        pageOf: 'Page {{page}} of {{pages}}',
         pagePrev: 'Previous',
         pageNext: 'Next',
         columns: {

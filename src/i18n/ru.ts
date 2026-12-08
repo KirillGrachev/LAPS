@@ -104,7 +104,6 @@ export const ru = {
         emptyText: 'Здесь появятся операции с паролями',
         loadMoreBtn: 'Ещё',
         shownOf: 'Показано {{shown}} из {{total}}',
-        pageOf: 'Страница {{page}} из {{pages}}',
         pagePrev: 'Назад',
         pageNext: 'Вперёд',
         columns: {
