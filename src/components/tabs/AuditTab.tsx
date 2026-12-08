@@ -227,12 +227,7 @@ export function AuditTab() {
 
                 <div className="flex shrink-0 flex-wrap items-center justify-between gap-3 px-1 pb-2 pt-1">
                     <span className="text-ui-sm font-bold text-muted-foreground">
-                        {isLoading
-                            ? t('app.loading')
-                            : `${t('audit.shownOf', { shown: logs.length, total })} · ${t('audit.pageOf', {
-                                  page: page + 1,
-                                  pages: totalPages,
-                              })}`}
+                        {isLoading ? t('app.loading') : t('audit.shownOf', { shown: logs.length, total })}
                     </span>
                     <div className="flex items-center gap-1">
                         <button
