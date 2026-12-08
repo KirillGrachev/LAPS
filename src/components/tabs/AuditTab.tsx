@@ -143,11 +143,11 @@ export function AuditTab() {
                         <TableHeader>
                             <TableRow>
                                 <TableHead className="w-[25%]">{t('audit.columns.time')}</TableHead>
-                                <TableHead className="w-[24%]">{t('audit.columns.actor')}</TableHead>
-                                <TableHead className="w-[20%]">{t('audit.columns.action')}</TableHead>
-                                <TableHead className="w-[23%]">{t('audit.columns.target')}</TableHead>
+                                <TableHead className="w-[21%]">{t('audit.columns.actor')}</TableHead>
+                                <TableHead className="w-[19%]">{t('audit.columns.action')}</TableHead>
+                                <TableHead className="w-[22%]">{t('audit.columns.target')}</TableHead>
 
-                                <TableHead className="w-[8%] text-center">{t('audit.columns.result')}</TableHead>
+                                <TableHead className="w-[13%] text-center">{t('audit.columns.result')}</TableHead>
                             </TableRow>
                         </TableHeader>
                         <TableBody>
