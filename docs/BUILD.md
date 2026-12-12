@@ -2,15 +2,15 @@
 
 ## Prerequisites
 
-| Tool | Version | Notes |
-| --- | --- | --- |
-| Windows | 10/11 or Server 2019+ | The app targets WebView2; packaging is Windows-only |
-| Node.js | 20 or newer (22 in CI) | npm ships with it |
-| Rust | 1.92 or newer, MSVC toolchain | `rustup default stable-x86_64-pc-windows-msvc` |
-| Visual Studio Build Tools | 2022, "Desktop development with C++" | Includes the Windows 10/11 SDK and MSVC v143 |
-| WebView2 Runtime | Evergreen | Present on current Windows; the installer also bundles a bootstrapper |
-| NSIS | fetched by Tauri | No manual install; Tauri downloads the tooling on the first bundle |
-| Microsoft Edge | preinstalled | `npm run e2e` uses the Edge channel; no Playwright browser download |
+| Tool                      | Version                              | Notes                                                                 |
+| ------------------------- | ------------------------------------ | --------------------------------------------------------------------- |
+| Windows                   | 10/11 or Server 2019+                | The app targets WebView2; packaging is Windows-only                   |
+| Node.js                   | 20 or newer (22 in CI)               | npm ships with it                                                     |
+| Rust                      | 1.92 or newer, MSVC toolchain        | `rustup default stable-x86_64-pc-windows-msvc`                        |
+| Visual Studio Build Tools | 2022, "Desktop development with C++" | Includes the Windows 10/11 SDK and MSVC v143                          |
+| WebView2 Runtime          | Evergreen                            | Present on current Windows; the installer also bundles a bootstrapper |
+| NSIS                      | fetched by Tauri                     | No manual install; Tauri downloads the tooling on the first bundle    |
+| Microsoft Edge            | preinstalled                         | `npm run e2e` uses the Edge channel; no Playwright browser download   |
 
 The Rust toolchain needs `rustfmt` and `clippy` for the checks:
 
@@ -71,8 +71,12 @@ paths, so CI is not affected.
 The NSIS package uses the branded header/sidebar images from
 `src-tauri/installer/`, offers per-user and per-machine installs, includes the
 WebView2 bootstrapper and runs `installer/hooks.nsh` to close a running instance
-before an upgrade. The same icon and header are used on the uninstaller pages,
-and shortcuts get the application icon. There is no PowerShell in the payload.
+before an upgrade. The NSIS uninstaller uses `installer/uninstaller.ico` and the
+same header; shortcuts get the application icon. There is no PowerShell in the
+payload.
+
+The MSI wizard uses `installer/wix-banner.bmp` and `installer/wix-dialog.bmp`;
+the product icon comes from `icons/icon.ico`.
 
 ![Installer header](installer-header.png)
 ![Installer sidebar](installer-sidebar.png)

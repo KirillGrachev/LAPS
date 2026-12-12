@@ -63,7 +63,7 @@
         "template": "installer/installer.nsi",
         "installMode": "both",
         "installerIcon": "icons/icon.ico",
-        "uninstallerIcon": "icons/icon.ico",
+        "uninstallerIcon": "installer/uninstaller.ico",
         "headerImage": "installer/header.bmp",
         "uninstallerHeaderImage": "installer/header.bmp",
         "sidebarImage": "installer/sidebar.bmp",
@@ -73,7 +73,9 @@
         "startMenuFolder": "KMARUDA"
       },
       "wix": {
-        "language": "ru-RU"
+        "language": "ru-RU",
+        "bannerPath": "installer/wix-banner.bmp",
+        "dialogImagePath": "installer/wix-dialog.bmp"
       }
     }
   }

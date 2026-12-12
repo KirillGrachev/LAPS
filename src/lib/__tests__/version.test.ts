@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 
@@ -22,5 +22,26 @@ describe('product version', () => {
             .version as string;
 
         expect(new Set([packageVersion, cargoVersion, tauriVersion]).size).toBe(1);
+    });
+
+    it('references existing branded installer assets', () => {
+        const config = JSON.parse(readFileSync(resolve(process.cwd(), 'src-tauri/tauri.conf.json'), 'utf8'));
+        const nsis = config.bundle.windows.nsis;
+        const wix = config.bundle.windows.wix;
+
+        expect(nsis.uninstallerIcon).toBe('installer/uninstaller.ico');
+        expect(wix.bannerPath).toBe('installer/wix-banner.bmp');
+        expect(wix.dialogImagePath).toBe('installer/wix-dialog.bmp');
+
+        for (const path of [
+            nsis.headerImage,
+            nsis.uninstallerHeaderImage,
+            nsis.sidebarImage,
+            nsis.uninstallerIcon,
+            wix.bannerPath,
+            wix.dialogImagePath,
+        ]) {
+            expect(existsSync(resolve(process.cwd(), 'src-tauri', path)), path).toBe(true);
+        }
     });
 });
