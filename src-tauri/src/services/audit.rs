@@ -29,6 +29,8 @@
 //! Важно: в журнал **никогда** не попадает значение пароля - только факт
 //! операции, целевой компьютер, субъект и результат.
 
+use std::cmp::Reverse;
+use std::collections::BinaryHeap;
 use std::fs::{self, File, OpenOptions};
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
@@ -262,6 +264,33 @@ pub struct AuditLogger {
     lock: Arc<Mutex<()>>,
 }
 
+/// Событие с ключом сортировки для ограниченного буфера в `list`.
+struct KeptEvent {
+    ts: String,
+    seq: usize,
+    event: AuditEvent,
+}
+
+impl PartialEq for KeptEvent {
+    fn eq(&self, other: &Self) -> bool {
+        self.ts == other.ts && self.seq == other.seq
+    }
+}
+
+impl Eq for KeptEvent {}
+
+impl PartialOrd for KeptEvent {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for KeptEvent {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        self.ts.cmp(&other.ts).then(self.seq.cmp(&other.seq))
+    }
+}
+
 impl AuditLogger {
     pub fn new(dir: PathBuf) -> Self {
         Self {
@@ -321,7 +350,10 @@ impl AuditLogger {
             .append(true)
             .open(&path)
             .map_err(|e| AppError::Audit(format!("не удалось открыть {LOG_FILE}: {e}")))?;
-        if fresh {
+        // Файл мог существовать, но быть пустым (создан другим процессом или остался
+        // после аварии) — шапку пишем и в этом случае.
+        let needs_header = fresh || file.metadata().map(|m| m.len() == 0).unwrap_or(false);
+        if needs_header {
             writeln!(file, "{FILE_HEADER}")
                 .map_err(|e| AppError::Audit(format!("не удалось записать шапку: {e}")))?;
         }
@@ -453,7 +485,12 @@ impl AuditLogger {
         let limit = limit.clamp(1, 500) as usize;
         let offset = offset as usize;
 
-        let mut events = Vec::new();
+        let keep = offset.saturating_add(limit);
+        let mut total = 0usize;
+        let mut seq = 0usize;
+        // Журнал может быть большим, а для страницы нужны только `offset + limit`
+        // самых новых событий: держим их в ограниченном буфере, а не весь журнал.
+        let mut kept: BinaryHeap<Reverse<KeptEvent>> = BinaryHeap::new();
         let mut sources: Vec<PathBuf> = self.archives();
         sources.reverse();
         sources.push(self.log_path());
@@ -482,7 +519,30 @@ impl AuditLogger {
             for line in reader.lines() {
                 let Ok(line) = line else { continue };
                 match parse_line(&line) {
-                    Some(event) => events.push(event),
+                    Some(event) => {
+                        total += 1;
+                        seq += 1;
+                        let item = KeptEvent {
+                            ts: event.ts.clone(),
+                            seq,
+                            event,
+                        };
+                        if kept.len() < keep {
+                            kept.push(Reverse(item));
+                        } else {
+                            let newer = match kept.peek() {
+                                Some(Reverse(smallest)) => {
+                                    (item.ts.as_str(), item.seq)
+                                        > (smallest.ts.as_str(), smallest.seq)
+                                }
+                                None => true,
+                            };
+                            if newer {
+                                kept.pop();
+                                kept.push(Reverse(item));
+                            }
+                        }
+                    }
                     None if !line.trim().is_empty() && !line.starts_with('#') => skipped += 1,
                     None => {}
                 }
@@ -496,11 +556,14 @@ impl AuditLogger {
             }
         }
 
-        events.reverse();
-        events.sort_by(|a, b| b.ts.cmp(&a.ts));
-
-        let total = events.len();
-        let entries = events.into_iter().skip(offset).take(limit).collect();
+        let mut events: Vec<KeptEvent> = kept.into_vec().into_iter().map(|Reverse(e)| e).collect();
+        events.sort_by(|a, b| b.ts.cmp(&a.ts).then(b.seq.cmp(&a.seq)));
+        let entries = events
+            .into_iter()
+            .skip(offset)
+            .take(limit)
+            .map(|e| e.event)
+            .collect();
         Ok(AuditPage { entries, total })
     }
 }
@@ -604,6 +667,52 @@ mod tests {
         assert_eq!(page.total, 5);
         assert_eq!(page.entries.len(), 2);
         assert_eq!(page.entries[0].target, "WS02");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn latest_page_is_correct_on_large_history() {
+        let dir = temp_dir("list-large");
+        let logger = AuditLogger::new(dir.clone());
+        for i in 0..600 {
+            logger.append(AuditLogger::event(
+                "TEST\\user@PC".into(),
+                AuditAction::Search,
+                format!("WS{i:04}"),
+                "OK",
+            ));
+        }
+
+        let page = logger.list(10, 0).expect("страница");
+        assert_eq!(page.total, 600);
+        assert_eq!(page.entries.len(), 10);
+        assert_eq!(page.entries.first().unwrap().target, "WS0599");
+        assert_eq!(page.entries.last().unwrap().target, "WS0590");
+
+        let page = logger.list(10, 590).expect("страница");
+        assert_eq!(page.total, 600);
+        assert_eq!(page.entries.len(), 10);
+        assert_eq!(page.entries.first().unwrap().target, "WS0009");
+        assert_eq!(page.entries.last().unwrap().target, "WS0000");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn header_is_written_into_existing_empty_log() {
+        let dir = temp_dir("list-empty-header");
+        let logger = AuditLogger::new(dir.clone());
+        fs::write(logger.log_path(), "").expect("пустой журнал");
+        logger.append(AuditLogger::event(
+            "TEST\\user@PC".into(),
+            AuditAction::Search,
+            "WS01".into(),
+            "OK",
+        ));
+
+        let content = fs::read_to_string(logger.log_path()).expect("чтение журнала");
+        assert!(content.starts_with(FILE_HEADER));
 
         let _ = fs::remove_dir_all(&dir);
     }
