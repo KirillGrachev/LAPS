@@ -17,6 +17,13 @@ use crate::state::AppState;
 const STATE_FILE: &str = "window.json";
 const FALLBACK_WIDTH: f64 = 980.0;
 const FALLBACK_HEIGHT: f64 = 720.0;
+const MIN_WIDTH: u32 = 900;
+const MIN_HEIGHT: u32 = 680;
+const MAXIMIZE_MARGIN_X: u32 = 32;
+const MAXIMIZE_MARGIN_Y: u32 = 80;
+const MAXIMIZE_POLL_ATTEMPTS: usize = 70;
+const MAXIMIZE_SETTLE_MS: u64 = 120;
+const POLL_INTERVAL_MS: u64 = 100;
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 struct SavedWindowState {
@@ -77,13 +84,21 @@ pub fn restore(app: &AppHandle) -> bool {
         return false;
     };
     let path = state.config_dir.join(STATE_FILE);
-    let Ok(raw) = fs::read(&path) else {
-        return false;
+    let raw = match fs::read(&path) {
+        Ok(raw) => raw,
+        Err(error) => {
+            tracing::warn!(path = %path.display(), %error, "не удалось прочитать window.json");
+            return false;
+        }
     };
-    let Ok(saved) = serde_json::from_slice::<SavedWindowState>(&raw) else {
-        return false;
+    let saved = match serde_json::from_slice::<SavedWindowState>(&raw) {
+        Ok(saved) => saved,
+        Err(error) => {
+            tracing::warn!(path = %path.display(), %error, "не удалось распарсить window.json");
+            return false;
+        }
     };
-    if saved.width < 900 || saved.height < 680 {
+    if saved.width < MIN_WIDTH || saved.height < MIN_HEIGHT {
         return false;
     }
 
@@ -94,8 +109,8 @@ pub fn restore(app: &AppHandle) -> bool {
     let looks_like_maximized = saved.maximized
         && monitors.iter().any(|monitor| {
             let size = monitor.size();
-            saved.width >= size.width.saturating_sub(32)
-                && saved.height >= size.height.saturating_sub(80)
+            saved.width >= size.width.saturating_sub(MAXIMIZE_MARGIN_X)
+                && saved.height >= size.height.saturating_sub(MAXIMIZE_MARGIN_Y)
         });
 
     let normal = if looks_like_maximized {
@@ -161,13 +176,13 @@ pub fn maximize_after_show(app: AppHandle) {
         let Some(window) = app.get_webview_window(crate::MAIN_WINDOW) else {
             return;
         };
-        for _ in 0..70 {
+        for _ in 0..MAXIMIZE_POLL_ATTEMPTS {
             if window.is_visible().unwrap_or(false) {
-                std::thread::sleep(Duration::from_millis(120));
+                std::thread::sleep(Duration::from_millis(MAXIMIZE_SETTLE_MS));
                 let _ = window.maximize();
                 return;
             }
-            std::thread::sleep(Duration::from_millis(100));
+            std::thread::sleep(Duration::from_millis(POLL_INTERVAL_MS));
         }
     });
 }
