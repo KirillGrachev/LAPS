@@ -118,6 +118,8 @@ impl ConfigStore {
             file.write_all(sealed.as_bytes())?;
             // sync_all() перед rename: данные и метаданные на диск, иначе
             // при обрыве питания rename может оставить пустой/неполный файл.
+            // Fsync каталога на Windows недоступен: File::open на папке даёт
+            // Access denied, поэтому синхронизируется только файл перед rename.
             file.sync_all()?;
             fs::rename(&tmp, path)?;
             Ok(())

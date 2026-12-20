@@ -681,6 +681,44 @@ mod tests {
     }
 
     #[test]
+    /// Два события с одинаковым ts: последнее записанное событие
+    /// идёт первым в выдаче «newest first».
+    fn same_ts_events_ordered_newest_written_first() {
+        let dir = temp_dir("same-ts");
+        let logger = AuditLogger::new(dir.clone());
+        let ts = "2026-10-05T13:42:07.123+03:00";
+
+        logger.append(AuditEvent {
+            ts: ts.into(),
+            actor: "TEST\\user@PC".into(),
+            action: AuditAction::Search,
+            target: "WS01".into(),
+            flavor: None,
+            code: "OK".into(),
+            details: None,
+        });
+        logger.append(AuditEvent {
+            ts: ts.into(),
+            actor: "TEST\\user@PC".into(),
+            action: AuditAction::Search,
+            target: "WS02".into(),
+            flavor: None,
+            code: "OK".into(),
+            details: None,
+        });
+
+        let page = logger.list(10, 0).expect("страница");
+        assert_eq!(page.total, 2);
+        assert_eq!(
+            page.entries[0].target, "WS02",
+            "новее записанное событие идёт первым"
+        );
+        assert_eq!(page.entries[1].target, "WS01");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn latest_page_is_correct_on_large_history() {
         let dir = temp_dir("list-large");
         let logger = AuditLogger::new(dir.clone());
