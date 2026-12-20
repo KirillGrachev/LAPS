@@ -353,15 +353,24 @@ impl AuditLogger {
         // Файл мог существовать, но быть пустым (создан другим процессом или остался
         // после аварии) — шапку пишем и в этом случае.
         let needs_header = fresh || file.metadata().map(|m| m.len() == 0).unwrap_or(false);
-        if needs_header {
-            writeln!(file, "{FILE_HEADER}")
-                .map_err(|e| AppError::Audit(format!("не удалось записать шапку: {e}")))?;
-        }
         let line = Zeroizing::new(format_line(event));
         let sealed = secure::seal_text(&line)?;
-        writeln!(file, "{sealed}")
+        // Собираем шапку + зашифрованную строку + перевод строки в один буфер
+        // и пишем одним write_all: запись атомарнее, единый блок уходит в файл.
+        let mut buf = Vec::with_capacity(if needs_header {
+            FILE_HEADER.len() + 1 + sealed.len() + 1
+        } else {
+            sealed.len() + 1
+        });
+        if needs_header {
+            buf.extend_from_slice(FILE_HEADER.as_bytes());
+            buf.push(b'\n');
+        }
+        buf.extend_from_slice(sealed.as_bytes());
+        buf.push(b'\n');
+        file.write_all(&buf)
             .map_err(|e| AppError::Audit(format!("не удалось записать в {LOG_FILE}: {e}")))?;
-        // Не делаем fsync на каждую строку: это дорого при массовых операциях.
+        // Не делаем fsync на каждую строку: это дорого при массовых операций.
         // Данные уходят в ОС-кэш, а штатное закрытие вызывает flush().
         Ok(())
     }
