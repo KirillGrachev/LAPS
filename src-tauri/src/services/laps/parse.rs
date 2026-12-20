@@ -343,7 +343,7 @@ pub fn build_laps_info(entry: &NormalizedEntry) -> LapsInfo {
         .text(ATTR_WIN_PASSWORD)
         .as_deref()
         .and_then(parse_windows_plain_json);
-    let legacy_password = entry.text(ATTR_LEGACY_PASSWORD).map(Zeroizing::new);
+    let legacy_password = entry.text_exact(ATTR_LEGACY_PASSWORD).map(Zeroizing::new);
     let encrypted_present = entry.has(ATTR_WIN_ENCRYPTED);
 
     let flavor = pick_flavor(

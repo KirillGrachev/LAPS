@@ -169,6 +169,18 @@ impl NormalizedEntry {
             .map(str::to_string)
     }
 
+    /// Первое строковое значение атрибута **без** обрезки пробелов.
+    ///
+    /// Для секретов и других точных значений: пароль может начинаться или
+    /// заканчиваться пробелом, и `text()` его бы исказил.
+    pub fn text_exact(&self, name: &str) -> Option<String> {
+        self.attrs
+            .get(name)
+            .and_then(|values| values.first())
+            .filter(|value| !value.is_empty())
+            .cloned()
+    }
+
     /// Первое бинарное значение атрибута. Строковое значение, оказавшееся
     /// валидным UTF-8, возвращается как его байты (особенность ldap3).
     pub fn binary(&self, name: &str) -> Option<Vec<u8>> {
@@ -251,5 +263,27 @@ mod tests {
         assert!(entry.has("mslaps-encryptedpassword"));
         assert!(!entry.has("ms-mcs-admpwd"));
         assert!(!entry.has("objectguid"));
+    }
+
+    #[test]
+    fn text_exact_keeps_secret_whitespace() {
+        let raw = SearchEntry {
+            dn: "CN=WS01,DC=company,DC=ru".to_string(),
+            attrs: HashMap::from([(
+                "ms-mcs-admpwd".to_string(),
+                vec!["  pass with spaces  ".to_string()],
+            )]),
+            bin_attrs: HashMap::new(),
+        };
+        let entry = NormalizedEntry::from_search(raw);
+        // text() обрезает края, а пароль обязан вернуться как есть.
+        assert_eq!(
+            entry.text("ms-mcs-admpwd").as_deref(),
+            Some("pass with spaces")
+        );
+        assert_eq!(
+            entry.text_exact("ms-mcs-admpwd").as_deref(),
+            Some("  pass with spaces  ")
+        );
     }
 }
