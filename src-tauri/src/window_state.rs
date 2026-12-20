@@ -6,6 +6,7 @@
 //! в `%APPDATA%\KMAruda LAPS`.
 
 use std::fs;
+use std::path::PathBuf;
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
@@ -24,6 +25,11 @@ const MAXIMIZE_MARGIN_Y: u32 = 80;
 const MAXIMIZE_POLL_ATTEMPTS: usize = 70;
 const MAXIMIZE_SETTLE_MS: u64 = 120;
 const POLL_INTERVAL_MS: u64 = 100;
+
+/// Путь файла состояния окна рядом с `config.json`.
+fn window_state_path(config_dir: &std::path::Path) -> PathBuf {
+    config_dir.join(STATE_FILE)
+}
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 struct SavedWindowState {
@@ -183,37 +189,46 @@ pub fn track(window: &Window) {
     });
 }
 
-/// Восстанавливает нормальные границы до показа окна. Возвращает `true`,
-/// если после показа окно нужно развернуть.
-pub fn restore(app: &AppHandle) -> bool {
+/// Восстанавливает нормальные границы до показа окна.
+/// Возвращает `Ok(true)`, если после показа окно нужно развёрнуть.
+/// Возвращает `Ok(false)`, если развёртывать не нужно. Возвращает `Err`,
+/// при явной ошибке чтения или парсинга `window.json`. Отсутствие файла
+/// - `Ok(false)`, а не ошибка.
+pub fn restore(app: &AppHandle) -> Result<bool, String> {
     let Some(window) = app.get_webview_window(crate::MAIN_WINDOW) else {
-        return false;
+        return Ok(false);
     };
     let Some(state) = app.try_state::<AppState>() else {
-        return false;
+        return Ok(false);
     };
-    let path = state.config_dir.join(STATE_FILE);
+    let path = window_state_path(&state.config_dir);
     let raw = match fs::read(&path) {
         Ok(raw) => raw,
         Err(error) => {
-            tracing::warn!(path = %path.display(), %error, "не удалось прочитать window.json");
-            return false;
+            return Err(format!(
+                "не удалось прочитать {}: {}",
+                path.display(),
+                error
+            ));
         }
     };
     let saved = match serde_json::from_slice::<SavedWindowState>(&raw) {
         Ok(saved) => saved,
         Err(error) => {
-            tracing::warn!(path = %path.display(), %error, "не удалось распарсить window.json");
-            return false;
+            return Err(format!(
+                "не удалось распарсить {}: {}",
+                path.display(),
+                error
+            ));
         }
     };
     if saved.width < MIN_WIDTH || saved.height < MIN_HEIGHT {
-        return false;
+        return Ok(false);
     }
 
     let monitors = collect_monitor_rects(&window);
     let Some(plan) = resolve_restore_plan(&saved, &monitors) else {
-        return false;
+        return Ok(false);
     };
 
     // План определяет, какой размер/позиция выставить и какие границы
@@ -292,7 +307,7 @@ pub fn restore(app: &AppHandle) -> bool {
     };
 
     remember(normal);
-    saved.maximized
+    Ok(saved.maximized)
 }
 
 /// Разворачивает окно только после того, как оно реально показано.
@@ -346,7 +361,7 @@ pub fn save(window: &Window) {
     let Ok(raw) = serde_json::to_vec_pretty(&saved) else {
         return;
     };
-    let path = state.config_dir.join(STATE_FILE);
+    let path = window_state_path(&state.config_dir);
     if let Err(error) = fs::write(&path, raw) {
         tracing::warn!(path = %path.display(), %error, "не удалось сохранить состояние окна");
     }
@@ -505,6 +520,14 @@ mod tests {
             }
             _ => panic!("развёрнутое окно должно давать FallbackWithCenter"),
         }
+    }
+
+    #[test]
+    fn window_state_path_joins_config_dir() {
+        // Хелпер пути присоединяет STATE_FILE к каталогу config.json.
+        let config_dir = std::path::Path::new("D:\\Apps\\KMAruda LAPS");
+        let path = window_state_path(config_dir);
+        assert_eq!(path, config_dir.join(STATE_FILE));
     }
 
     #[test]

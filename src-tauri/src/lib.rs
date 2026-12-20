@@ -70,7 +70,13 @@ pub fn run() {
                 "запуск KMAruda LAPS (native LDAP)"
             );
 
-            let should_maximize = window_state::restore(app.handle());
+            let should_maximize = match window_state::restore(app.handle()) {
+                Ok(value) => value,
+                Err(error) => {
+                    tracing::warn!(%error, "не удалось восстановлить состояние окна");
+                    false
+                }
+            };
             sanitize_main_window_size(app);
             if let Some(window) = app.get_webview_window(MAIN_WINDOW) {
                 let native = window.as_ref().window();
