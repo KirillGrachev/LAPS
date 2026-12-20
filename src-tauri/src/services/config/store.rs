@@ -8,6 +8,7 @@
 //!   `.corrupt` и используются значения по умолчанию.
 
 use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use tracing::{info, warn};
@@ -112,10 +113,27 @@ impl ConfigStore {
         );
         let sealed = secure::seal_text(&json)?;
         let tmp = path.with_extension("json.tmp");
-        fs::write(&tmp, sealed)?;
-        fs::rename(&tmp, path)?;
-        info!("конфигурация сохранена");
-        Ok(())
+        let result = (|| -> Result<(), AppError> {
+            let mut file = fs::File::create(&tmp)?;
+            file.write_all(sealed.as_bytes())?;
+            // sync_all() перед rename: данные и метаданные на диск, иначе
+            // при обрыве питания rename может оставить пустой/неполный файл.
+            file.sync_all()?;
+            fs::rename(&tmp, path)?;
+            Ok(())
+        })();
+        match result {
+            Ok(()) => {
+                info!("конфигурация сохранена");
+                Ok(())
+            }
+            Err(e) => {
+                // На ошибке записи, sync или rename удаляем временный файл,
+                // чтобы не оставлять мусор в папке данных.
+                let _ = fs::remove_file(&tmp);
+                Err(e)
+            }
+        }
     }
 }
 
@@ -219,6 +237,30 @@ mod tests {
         let loaded = ConfigStore::load(&dir).expect("load");
         assert_eq!(loaded, AppConfig::default());
         assert!(dir.join("config.json.corrupt").exists());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    /// write_atomic удаляет временный файл при ошибке rename:rename
+    /// (file -> directory) падает на Windows, поэтому write_atomic
+    /// возвращает Err и обяз removing config.json.tmp.
+    fn write_atomic_cleans_temp_file_on_rename_failure() {
+        let dir = std::env::temp_dir().join(format!("kmaruda-laps-cleanup-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        // config.json становится директорией - rename(file -> dir) fails.
+        fs::create_dir(ConfigStore::config_path(&dir)).unwrap();
+
+        let config = AppConfig {
+            ldap_url: "ldap://dc1.company.ru".into(),
+            ..AppConfig::default()
+        };
+        let result = ConfigStore::write_atomic(&ConfigStore::config_path(&dir), &config);
+        assert!(result.is_err());
+        assert!(!ConfigStore::config_path(&dir)
+            .join("config.json.tmp")
+            .exists());
 
         let _ = fs::remove_dir_all(&dir);
     }
