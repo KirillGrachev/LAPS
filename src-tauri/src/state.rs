@@ -10,6 +10,7 @@ use zeroize::Zeroizing;
 
 use crate::error::AppError;
 use crate::services::audit::AuditLogger;
+use crate::window_state::NormalBounds;
 
 /// Сессия входа: живёт только в памяти процесса, не сохраняется на диск
 /// и не переживает перезапуск приложения (требование безопасности:
@@ -45,6 +46,10 @@ pub struct AppState {
     /// Последний пароль, положенный в буфер обмена: нужен, чтобы очистить
     /// буфер при закрытии приложения, если таймер не успел.
     pub clipboard_secret: Arc<Mutex<Option<Zeroizing<String>>>>,
+    /// Нормальные границы последнего окна: заменяет статический `NORMAL_BOUNDS`
+    /// в `window_state.rs`. Хранится в `AppState`, функции извлекают его
+    /// через `try_state::<AppState>()`.
+    pub(crate) last_normal_bounds: Arc<Mutex<Option<NormalBounds>>>,
 }
 
 impl AppState {
@@ -62,6 +67,7 @@ impl AppState {
             config_dir,
             session: Arc::new(Mutex::new(None)),
             clipboard_secret: Arc::new(Mutex::new(None)),
+            last_normal_bounds: Arc::new(Mutex::new(None)),
         })
     }
 }

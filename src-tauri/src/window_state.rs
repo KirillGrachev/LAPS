@@ -7,7 +7,7 @@
 
 use std::fs;
 use std::path::PathBuf;
-use std::sync::{Mutex, OnceLock};
+
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -41,7 +41,7 @@ struct SavedWindowState {
 }
 
 #[derive(Debug, Clone, Copy)]
-struct NormalBounds {
+pub(crate) struct NormalBounds {
     width: u32,
     height: u32,
     x: i32,
@@ -57,20 +57,18 @@ struct MonitorRect {
     height: u32,
 }
 
-static NORMAL_BOUNDS: OnceLock<Mutex<Option<NormalBounds>>> = OnceLock::new();
-
-fn normal_bounds() -> &'static Mutex<Option<NormalBounds>> {
-    NORMAL_BOUNDS.get_or_init(|| Mutex::new(None))
-}
-
-fn remember(bounds: NormalBounds) {
-    if let Ok(mut slot) = normal_bounds().lock() {
+fn remember(app: &AppHandle, bounds: NormalBounds) {
+    let Some(state) = app.try_state::<AppState>() else {
+        return;
+    };
+    if let Ok(mut slot) = state.last_normal_bounds.lock() {
         *slot = Some(bounds);
-    }
+    };
 }
 
-fn last_normal() -> Option<NormalBounds> {
-    normal_bounds().lock().ok().and_then(|slot| *slot)
+fn last_normal(app: &AppHandle) -> Option<NormalBounds> {
+    let state = app.try_state::<AppState>()?;
+    state.last_normal_bounds.lock().ok().and_then(|slot| *slot)
 }
 
 /// Сохранённые границы похожи на развёрнутое окно? Чистые тесты без Tauri.
@@ -181,12 +179,15 @@ pub fn track(window: &Window) {
     let (Ok(size), Ok(position)) = (window.inner_size(), window.outer_position()) else {
         return;
     };
-    remember(NormalBounds {
-        width: size.width,
-        height: size.height,
-        x: position.x,
-        y: position.y,
-    });
+    remember(
+        window.app_handle(),
+        NormalBounds {
+            width: size.width,
+            height: size.height,
+            x: position.x,
+            y: position.y,
+        },
+    );
 }
 
 /// Восстанавливает нормальные границы до показа окна.
@@ -306,7 +307,7 @@ pub fn restore(app: &AppHandle) -> Result<bool, String> {
         }
     };
 
-    remember(normal);
+    remember(app, normal);
     Ok(saved.maximized)
 }
 
@@ -336,7 +337,7 @@ pub fn save(window: &Window) {
     };
     let maximized = window.is_maximized().unwrap_or(false);
     let bounds = if maximized {
-        last_normal()
+        last_normal(window.app_handle())
     } else {
         let (Ok(size), Ok(position)) = (window.inner_size(), window.outer_position()) else {
             return;
