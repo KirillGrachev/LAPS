@@ -10,7 +10,7 @@ use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, Manager, PhysicalPosition, PhysicalSize, Window};
+use tauri::{AppHandle, Manager, PhysicalPosition, PhysicalSize, WebviewWindow, Window};
 
 use crate::state::AppState;
 
@@ -42,6 +42,15 @@ struct NormalBounds {
     y: i32,
 }
 
+/// Прямоугольник монитора без привязки к Tauri: чистые тесты.
+#[derive(Debug, Clone, Copy)]
+struct MonitorRect {
+    x: i32,
+    y: i32,
+    width: u32,
+    height: u32,
+}
+
 static NORMAL_BOUNDS: OnceLock<Mutex<Option<NormalBounds>>> = OnceLock::new();
 
 fn normal_bounds() -> &'static Mutex<Option<NormalBounds>> {
@@ -56,6 +65,49 @@ fn remember(bounds: NormalBounds) {
 
 fn last_normal() -> Option<NormalBounds> {
     normal_bounds().lock().ok().and_then(|slot| *slot)
+}
+
+/// Сохранённые границы похожи на развёрнутое окно? Чистые тесты без Tauri.
+fn saved_bounds_look_maximized(saved: &SavedWindowState, monitors: &[MonitorRect]) -> bool {
+    saved.maximized
+        && monitors.iter().any(|monitor| {
+            saved.width >= monitor.width.saturating_sub(MAXIMIZE_MARGIN_X)
+                && saved.height >= monitor.height.saturating_sub(MAXIMIZE_MARGIN_Y)
+        })
+}
+
+/// Сохранённые границы видимы на каком-нибудь мониторе? Чистые тесты без Tauri.
+fn saved_bounds_visible(saved: &SavedWindowState, monitors: &[MonitorRect]) -> bool {
+    monitors.iter().any(|monitor| {
+        let left = monitor.x as i64;
+        let top = monitor.y as i64;
+        let right = left + monitor.width as i64;
+        let bottom = top + monitor.height as i64;
+        (saved.x as i64) < right
+            && (saved.x as i64 + saved.width as i64) > left
+            && (saved.y as i64) < bottom
+            && (saved.y as i64 + saved.height as i64) > top
+    })
+}
+
+/// Собирает прямоугольники мониторов из Tauri в чистый `MonitorRect`,
+/// чтобы `restore` оперировал только готовыми данными.
+fn collect_monitor_rects(window: &WebviewWindow) -> Vec<MonitorRect> {
+    window
+        .available_monitors()
+        .unwrap_or_default()
+        .iter()
+        .map(|monitor| {
+            let size = monitor.size();
+            let position = monitor.position();
+            MonitorRect {
+                x: position.x,
+                y: position.y,
+                width: size.width,
+                height: size.height,
+            }
+        })
+        .collect()
 }
 
 /// Запоминает границы окна, пока оно не развёрнуто и не fullscreen.
@@ -102,16 +154,12 @@ pub fn restore(app: &AppHandle) -> bool {
         return false;
     }
 
-    let monitors = window.available_monitors().unwrap_or_default();
+    let monitors = collect_monitor_rects(&window);
+
     // Старые версии могли сохранить размер уже развёрнутого окна. Если
     // «нормальный» размер совпадает с экраном, берём дефолт, иначе после
     // восстановления получится огромное окно без состояния maximized.
-    let looks_like_maximized = saved.maximized
-        && monitors.iter().any(|monitor| {
-            let size = monitor.size();
-            saved.width >= size.width.saturating_sub(MAXIMIZE_MARGIN_X)
-                && saved.height >= size.height.saturating_sub(MAXIMIZE_MARGIN_Y)
-        });
+    let looks_like_maximized = saved_bounds_look_maximized(&saved, &monitors);
 
     let normal = if looks_like_maximized {
         let _ = window.set_size(tauri::Size::Logical(tauri::LogicalSize {
@@ -132,18 +180,7 @@ pub fn restore(app: &AppHandle) -> bool {
         )));
 
         // Монитор могли отключить: не открываем окно за пределами всех экранов.
-        let visible = monitors.iter().any(|monitor| {
-            let position = monitor.position();
-            let size = monitor.size();
-            let left = position.x as i64;
-            let top = position.y as i64;
-            let right = left + size.width as i64;
-            let bottom = top + size.height as i64;
-            (saved.x as i64) < right
-                && (saved.x as i64 + saved.width as i64) > left
-                && (saved.y as i64) < bottom
-                && (saved.y as i64 + saved.height as i64) > top
-        });
+        let visible = saved_bounds_visible(&saved, &monitors);
 
         if visible || monitors.is_empty() {
             let _ = window.set_position(tauri::Position::Physical(PhysicalPosition::new(
@@ -222,5 +259,102 @@ pub fn save(window: &Window) {
     let path = state.config_dir.join(STATE_FILE);
     if let Err(error) = fs::write(&path, raw) {
         tracing::warn!(path = %path.display(), %error, "не удалось сохранить состояние окна");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn maximized_window_matches_monitor() {
+        let saved = SavedWindowState {
+            width: 1920,
+            height: 1080,
+            x: 0,
+            y: 0,
+            maximized: true,
+        };
+        let monitors = [MonitorRect {
+            x: 0,
+            y: 0,
+            width: 1920,
+            height: 1080,
+        }];
+        assert!(saved_bounds_look_maximized(&saved, &monitors));
+    }
+
+    #[test]
+    fn normal_window_does_not_look_maximized() {
+        let saved = SavedWindowState {
+            width: 980,
+            height: 720,
+            x: 100,
+            y: 100,
+            maximized: false,
+        };
+        let monitors = [MonitorRect {
+            x: 0,
+            y: 0,
+            width: 1920,
+            height: 1080,
+        }];
+        assert!(!saved_bounds_look_maximized(&saved, &monitors));
+    }
+
+    #[test]
+    fn disabled_monitor_is_not_visible() {
+        let saved = SavedWindowState {
+            width: 900,
+            height: 680,
+            x: 5000,
+            y: 5000,
+            maximized: false,
+        };
+        let monitors = [MonitorRect {
+            x: 0,
+            y: 0,
+            width: 1920,
+            height: 1080,
+        }];
+        assert!(!saved_bounds_visible(&saved, &monitors));
+    }
+
+    #[test]
+    fn negative_coordinates_are_visible() {
+        let saved = SavedWindowState {
+            width: 900,
+            height: 680,
+            x: -50,
+            y: -50,
+            maximized: false,
+        };
+        let monitors = [MonitorRect {
+            x: 0,
+            y: 0,
+            width: 1920,
+            height: 1080,
+        }];
+        assert!(saved_bounds_visible(&saved, &monitors));
+    }
+
+    #[test]
+    fn window_below_monitor_is_not_visible() {
+        // Окно полностью за пределами монитора снизу: нижняя граница окна ниже
+        // нижней границы монитора, значит пересечения нет.
+        let saved = SavedWindowState {
+            width: 900,
+            height: 680,
+            x: 100,
+            y: 1200,
+            maximized: false,
+        };
+        let monitors = [MonitorRect {
+            x: 0,
+            y: 0,
+            width: 1920,
+            height: 1080,
+        }];
+        assert!(!saved_bounds_visible(&saved, &monitors));
     }
 }
