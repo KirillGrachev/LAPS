@@ -171,39 +171,9 @@ fn resolve_restore_plan(saved: &SavedWindowState, monitors: &[MonitorRect]) -> O
     })
 }
 
-/// Запоминает границы окна, пока оно не развёрнуто и не fullscreen.
-pub fn track(window: &Window) {
-    if window.is_maximized().unwrap_or(false) || window.is_fullscreen().unwrap_or(false) {
-        return;
-    }
-    let (Ok(size), Ok(position)) = (window.inner_size(), window.outer_position()) else {
-        return;
-    };
-    remember(
-        window.app_handle(),
-        NormalBounds {
-            width: size.width,
-            height: size.height,
-            x: position.x,
-            y: position.y,
-        },
-    );
-}
-
-/// Восстанавливает нормальные границы до показа окна.
-/// Возвращает `Ok(true)`, если после показа окно нужно развёрнуть.
-/// Возвращает `Ok(false)`, если развёртывать не нужно. Возвращает `Err`,
-/// при явной ошибке чтения или парсинга `window.json`. Отсутствие файла
-/// - `Ok(false)`, а не ошибка.
-pub fn restore(app: &AppHandle) -> Result<bool, String> {
-    let Some(window) = app.get_webview_window(crate::MAIN_WINDOW) else {
-        return Ok(false);
-    };
-    let Some(state) = app.try_state::<AppState>() else {
-        return Ok(false);
-    };
-    let path = window_state_path(&state.config_dir);
-    let raw = match fs::read(&path) {
+/// Читает и парсит `window.json`. Чистый парсинг без Tauri.
+fn load_saved_state(path: &std::path::Path) -> Result<SavedWindowState, String> {
+    let raw = match fs::read(path) {
         Ok(raw) => raw,
         Err(error) => {
             return Err(format!(
@@ -213,28 +183,21 @@ pub fn restore(app: &AppHandle) -> Result<bool, String> {
             ));
         }
     };
-    let saved = match serde_json::from_slice::<SavedWindowState>(&raw) {
-        Ok(saved) => saved,
-        Err(error) => {
-            return Err(format!(
-                "не удалось распарсить {}: {}",
-                path.display(),
-                error
-            ));
-        }
-    };
-    if saved.width < MIN_WIDTH || saved.height < MIN_HEIGHT {
-        return Ok(false);
+    match serde_json::from_slice::<SavedWindowState>(&raw) {
+        Ok(saved) => Ok(saved),
+        Err(error) => Err(format!(
+            "не удалось распарсить {}: {}",
+            path.display(),
+            error
+        )),
     }
+}
 
-    let monitors = collect_monitor_rects(&window);
-    let Some(plan) = resolve_restore_plan(&saved, &monitors) else {
-        return Ok(false);
-    };
-
-    // План определяет, какой размер/позиция выставить и какие границы
-    // запомнить. Точные вызовы Tauri логируются через tracing::warn!.
-    let normal = match plan {
+/// Применяет план восстановления к окну: выставляет размер/позицию,
+/// центрирует при необходимости, читает финальные `outer_position`.
+/// Точные вызовы Tauri логируются через `tracing::warn!`.
+fn apply_restore_plan(window: &WebviewWindow, plan: RestorePlan) -> NormalBounds {
+    match plan {
         RestorePlan::FallbackWithCenter { width, height } => {
             if let Err(error) = window.set_size(tauri::Size::Logical(tauri::LogicalSize {
                 width: width as f64,
@@ -305,7 +268,48 @@ pub fn restore(app: &AppHandle) -> Result<bool, String> {
                 y,
             }
         }
+    }
+}
+
+/// Запоминает границы окна, пока оно не развёрнуто и не fullscreen.
+pub fn track(window: &Window) {
+    if window.is_maximized().unwrap_or(false) || window.is_fullscreen().unwrap_or(false) {
+        return;
+    }
+    let (Ok(size), Ok(position)) = (window.inner_size(), window.outer_position()) else {
+        return;
     };
+    remember(
+        window.app_handle(),
+        NormalBounds {
+            width: size.width,
+            height: size.height,
+            x: position.x,
+            y: position.y,
+        },
+    );
+}
+
+/// Восстанавливает нормальные границы до показа окна.
+/// Возвращает `Ok(true)`, если после показа окно нужно развёрнуть.
+/// Возвращает `Ok(false)`, если развёртывать не нужно. Возвращает `Err`,
+/// при явной ошибке чтения или парсинга `window.json`. Отсутствие файла
+/// - `Ok(false)`, а не ошибка.
+pub fn restore(app: &AppHandle) -> Result<bool, String> {
+    let Some(window) = app.get_webview_window(crate::MAIN_WINDOW) else {
+        return Ok(false);
+    };
+    let Some(state) = app.try_state::<AppState>() else {
+        return Ok(false);
+    };
+    let path = window_state_path(&state.config_dir);
+    let saved = load_saved_state(&path)?;
+    let monitors = collect_monitor_rects(&window);
+    let Some(plan) = resolve_restore_plan(&saved, &monitors) else {
+        return Ok(false);
+    };
+
+    let normal = apply_restore_plan(&window, plan);
 
     remember(app, normal);
     Ok(saved.maximized)
@@ -313,19 +317,19 @@ pub fn restore(app: &AppHandle) -> Result<bool, String> {
 
 /// Разворачивает окно только после того, как оно реально показано.
 pub fn maximize_after_show(app: AppHandle) {
-    std::thread::spawn(move || {
+    tauri::async_runtime::spawn(async move {
         let Some(window) = app.get_webview_window(crate::MAIN_WINDOW) else {
             return;
         };
         for _ in 0..MAXIMIZE_POLL_ATTEMPTS {
             if window.is_visible().unwrap_or(false) {
-                std::thread::sleep(Duration::from_millis(MAXIMIZE_SETTLE_MS));
+                tokio::time::sleep(Duration::from_millis(MAXIMIZE_SETTLE_MS)).await;
                 if let Err(error) = window.maximize() {
                     tracing::warn!(%error, "не удалось развернуть окно после показа");
                 }
                 return;
             }
-            std::thread::sleep(Duration::from_millis(POLL_INTERVAL_MS));
+            tokio::time::sleep(Duration::from_millis(POLL_INTERVAL_MS)).await;
         }
     });
 }
