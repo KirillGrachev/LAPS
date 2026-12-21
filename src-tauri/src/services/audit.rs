@@ -309,6 +309,12 @@ impl AuditLogger {
         self.dir.join(LOG_FILE)
     }
 
+    /// Создаёт каталог журнала на диске, если его ещё нет.
+    pub fn ensure_dir(&self) -> Result<(), AppError> {
+        fs::create_dir_all(&self.dir)
+            .map_err(|e| AppError::Audit(format!("не удалось создать каталог журнала: {e}")))
+    }
+
     /// Дописывает событие. Ошибка записи не должна ронять основную
     /// операцию (чтение пароля важнее журнала) - только warn в трейсинг.
     pub fn append(&self, mut event: AuditEvent) {

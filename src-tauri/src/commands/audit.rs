@@ -32,11 +32,10 @@ pub async fn open_audit_folder(app: AppHandle) -> Result<(), AppError> {
         .parent()
         .ok_or_else(|| AppError::Internal("у журнала нет родительского каталога".into()))?;
 
-    std::fs::create_dir_all(dir)
-        .map_err(|e| AppError::Internal(format!("не удалось создать папку журнала: {e}")))?;
+    state.audit.ensure_dir()?;
 
     let opener = app.opener();
-    let dir_text = dir.to_string_lossy().into_owned();
+    let dir_text: String = dir.to_string_lossy().into();
     let result = if path.exists() {
         opener
             .reveal_item_in_dir(&path)
