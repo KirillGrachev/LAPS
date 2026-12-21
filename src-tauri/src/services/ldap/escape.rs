@@ -10,7 +10,13 @@
 
 /// Экранирует значение для подстановки в LDAP-фильтр.
 pub fn escape_filter_value(value: &str) -> String {
-    let mut out = String::with_capacity(value.len());
+    let mut out = String::with_capacity(value.len() * 4);
+    escape_filter_value_into(value, &mut out);
+    out
+}
+
+/// Экранирует значение в уже выделенный буфер `out` без реаллокации.
+pub fn escape_filter_value_into(value: &str, out: &mut String) {
     for ch in value.chars() {
         match ch {
             '*' => out.push_str("\\2a"),
@@ -22,12 +28,11 @@ pub fn escape_filter_value(value: &str) -> String {
             c => out.push(c),
         }
     }
-    out
 }
 
 #[cfg(test)]
 mod tests {
-    use super::escape_filter_value;
+    use super::{escape_filter_value, escape_filter_value_into};
 
     #[test]
     /// `|` по RFC 4515 не экранируется: внутри значения ассерции он
@@ -43,13 +48,43 @@ mod tests {
 
     #[test]
     /// После экранирования «сырых» звёздочек не остаётся: все - за \2a.
+    /// Не остаётся и сырых `(`, `)`, `\`, NUL: `\` допустим только как
+    /// префикс шестнадцатеричной последовательности `\NN`.
     fn escaped_value_has_no_unescaped_wildcards() {
         let escaped = escape_filter_value("ws*01(x)");
         let raw: Vec<char> = escaped.chars().collect();
         for (i, ch) in raw.iter().enumerate() {
-            if *ch == '*' {
-                panic!("неэкранированная звёздочка на позиции {i}: {escaped}");
+            if *ch == '*' || *ch == '(' || *ch == ')' || *ch == '\0' {
+                panic!("неэкранированный символ на позиции {i}: {escaped}");
+            }
+            if *ch == '\\' {
+                let next = raw.get(i + 1).copied().unwrap_or('\0');
+                let after = raw.get(i + 2).copied().unwrap_or('\0');
+                if !next.is_ascii_hexdigit() || !after.is_ascii_hexdigit() {
+                    panic!("неэкранированный обратный слэш на позиции {i}: {escaped}");
+                }
             }
         }
+    }
+
+    #[test]
+    /// escape_filter_value_into даёт тот же результат, что
+    /// escape_filter_value, и работает на буфере с предварительным
+    /// резервом и на буфере с уже содержимым.
+    fn escape_filter_value_into_matches_escape_filter_value() {
+        let mut out = String::with_capacity(32);
+        escape_filter_value_into("*)(|(cn=*", &mut out);
+        assert_eq!(out, escape_filter_value("*)(|(cn=*"));
+        assert_eq!(out, "\\2a\\29\\28|\\28cn=\\2a");
+
+        out.clear();
+        escape_filter_value_into("a\\b", &mut out);
+        assert_eq!(out, escape_filter_value("a\\b"));
+        assert_eq!(out, "a\\5cb");
+
+        out.clear();
+        out.push_str("pre-");
+        escape_filter_value_into("nul\0here", &mut out);
+        assert_eq!(out, "pre-nul\\00here");
     }
 }
