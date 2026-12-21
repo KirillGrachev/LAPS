@@ -16,8 +16,8 @@ use tauri::{AppHandle, Manager, PhysicalPosition, PhysicalSize, WebviewWindow, W
 use crate::state::AppState;
 
 const STATE_FILE: &str = "window.json";
-const FALLBACK_WIDTH: f64 = 980.0;
-const FALLBACK_HEIGHT: f64 = 720.0;
+const FALLBACK_WIDTH: u32 = 980;
+const FALLBACK_HEIGHT: u32 = 720;
 const MIN_WIDTH: u32 = 900;
 const MIN_HEIGHT: u32 = 680;
 const MAXIMIZE_MARGIN_X: u32 = 32;
@@ -148,8 +148,8 @@ fn resolve_restore_plan(saved: &SavedWindowState, monitors: &[MonitorRect]) -> O
     let looks_like_maximized = saved_bounds_look_maximized(saved, monitors);
     if looks_like_maximized {
         return Some(RestorePlan::FallbackWithCenter {
-            width: FALLBACK_WIDTH as u32,
-            height: FALLBACK_HEIGHT as u32,
+            width: FALLBACK_WIDTH,
+            height: FALLBACK_HEIGHT,
         });
     }
     // Мониторы могли отключить: не открываем окно за пределами всех экранов.
@@ -520,8 +520,8 @@ mod tests {
         }];
         match resolve_restore_plan(&saved, &monitors) {
             Some(RestorePlan::FallbackWithCenter { width, height }) => {
-                assert_eq!(width, FALLBACK_WIDTH as u32);
-                assert_eq!(height, FALLBACK_HEIGHT as u32);
+                assert_eq!(width, FALLBACK_WIDTH);
+                assert_eq!(height, FALLBACK_HEIGHT);
             }
             _ => panic!("развёрнутое окно должно давать FallbackWithCenter"),
         }
