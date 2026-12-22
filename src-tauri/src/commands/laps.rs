@@ -31,32 +31,40 @@ pub async fn search_computer(
 
     match &result {
         Ok(info) => {
-            let mut event =
-                AuditLogger::event(actor, AuditAction::Search, info.computer_name.clone(), "OK");
-            event.flavor = Some(info.flavor.audit_label().to_string());
-            if info.decrypted {
-                event.details = Some(format!(
+            let details = match info.decrypted {
+                true => Some(format!(
                     "decrypted={}",
                     info.decrypt_method.as_deref().unwrap_or("unknown")
-                ));
-            } else if matches!(
-                info.flavor,
-                crate::services::laps::LapsFlavor::WindowsEncrypted
-            ) {
-                let reason = info.decrypt_error.as_deref().unwrap_or("unknown");
-                event.details = Some(truncate_details(&format!("decrypt=unavailable: {reason}")));
-            }
-            write_audit(&state, audit_enabled, event).await;
+                )),
+                false => match info.flavor {
+                    crate::services::laps::LapsFlavor::WindowsEncrypted => {
+                        let reason = info.decrypt_error.as_deref().unwrap_or("unknown");
+                        Some(truncate_details(&format!("decrypt=unavailable: {reason}")))
+                    }
+                    _ => None,
+                },
+            };
+            audit_ok(
+                &state,
+                audit_enabled,
+                &actor,
+                AuditAction::Search,
+                &info.computer_name,
+                info,
+                details,
+            )
+            .await;
         }
         Err(e) => {
-            let mut event = AuditLogger::event(
-                actor,
+            audit_err(
+                &state,
+                audit_enabled,
+                &actor,
                 AuditAction::SearchFailed,
-                query.trim().to_string(),
-                e.code(),
-            );
-            event.details = Some(truncate_details(&e.to_string()));
-            write_audit(&state, audit_enabled, event).await;
+                query.trim(),
+                e,
+            )
+            .await;
         }
     }
     result
@@ -117,18 +125,31 @@ pub async fn rotate_password(
     };
     match &result {
         Ok(info) => {
-            let mut event = AuditLogger::event(actor, AuditAction::Rotate, target, "OK");
-            event.flavor = Some(info.flavor.audit_label().to_string());
-            event.details = Some(match &rotation {
+            let details = Some(match &rotation {
                 RotationMode::Now => "reset-now".to_string(),
                 RotationMode::At(value) => format!("set:{value}"),
             });
-            write_audit(&state, audit_enabled, event).await;
+            audit_ok(
+                &state,
+                audit_enabled,
+                &actor,
+                AuditAction::Rotate,
+                &target,
+                info,
+                details,
+            )
+            .await;
         }
         Err(e) => {
-            let mut event = AuditLogger::event(actor, AuditAction::RotateFailed, target, e.code());
-            event.details = Some(truncate_details(&e.to_string()));
-            write_audit(&state, audit_enabled, event).await;
+            audit_err(
+                &state,
+                audit_enabled,
+                &actor,
+                AuditAction::RotateFailed,
+                &target,
+                e,
+            )
+            .await;
         }
     }
     result
@@ -159,21 +180,66 @@ pub async fn note_password_copied(
 
 /// Подробности для журнала: одна строка ограниченной длины
 /// (тексты LDAP-ошибок бывают многосотнезнаковыми).
+///
+/// Обрезка в один проход со счётчиком: `result.chars().count()` в старом
+/// варианте пересчитывал всю строку на каждой итерации - O(n²) на длинных
+/// текстах. Счётчик `len` равен числу добавленных символов, так что
+/// условия «count >= MAX_LEN» идентичны прежним и семантика сохранена.
 fn truncate_details(message: &str) -> String {
     const MAX_LEN: usize = 300;
     let mut result = String::new();
+    let mut len = 0;
     for c in message.chars() {
-        if result.chars().count() >= MAX_LEN {
+        if len >= MAX_LEN {
             break;
         }
         if !c.is_control() {
             result.push(c);
+            len += 1;
         }
     }
-    if result.chars().count() >= MAX_LEN {
+    if len >= MAX_LEN {
         result.push('…');
     }
     result
+}
+
+/// Аудит-успех: единый конструктор события и записи в журнал.
+///
+/// Основа события берётся из [`AuditLogger::event`] (время, субъект,
+/// действие, цель и код `"OK"`); затем добавляется вариант LAPS из
+/// [`LapsInfo::flavor`] и подробности. Пароль не попадает в журнал.
+async fn audit_ok(
+    state: &AppState,
+    enabled: bool,
+    actor: &str,
+    action: AuditAction,
+    target: &str,
+    info: &LapsInfo,
+    details: Option<String>,
+) {
+    let mut event = AuditLogger::event(actor.to_string(), action, target.to_string(), "OK");
+    event.flavor = Some(info.flavor.audit_label().to_string());
+    event.details = details;
+    write_audit(state, enabled, event).await;
+}
+
+/// Аудит-отказ: код из типизированной [`AppError`] и срезанный текст.
+///
+/// Основа события - [`AuditLogger::event`] с кодом [`AppError::code`],
+/// подробности - [`truncate_details`] от текст [`AppError`]; пароль не
+/// попадает в журнал.
+async fn audit_err(
+    state: &AppState,
+    enabled: bool,
+    actor: &str,
+    action: AuditAction,
+    target: &str,
+    error: &AppError,
+) {
+    let mut event = AuditLogger::event(actor.to_string(), action, target.to_string(), error.code());
+    event.details = Some(truncate_details(&error.to_string()));
+    write_audit(state, enabled, event).await;
 }
 
 #[cfg(test)]
