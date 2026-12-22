@@ -79,7 +79,13 @@ pub async fn rotate_password(
 ) -> Result<LapsInfo, AppError> {
     let rotation = match mode.trim().to_ascii_lowercase().as_str() {
         "now" => RotationMode::Now,
-        "at" => RotationMode::At(local_date_time.unwrap_or_default()),
+        "at" => RotationMode::At(
+            local_date_time
+                .clone()
+                .ok_or_else(|| AppError::Validation("Не передано значение даты".into()))?
+                .trim()
+                .to_string(),
+        ),
         other => {
             return Err(AppError::Validation(format!(
                 "Неизвестный режим сброса срока: {other:?} (ожидается \"now\" или \"at\")"
@@ -89,6 +95,12 @@ pub async fn rotate_password(
     if matches!(rotation, RotationMode::At(ref value) if value.trim().is_empty()) {
         return Err(AppError::Validation(
             "Для режима «указать дату» не передано значение даты".into(),
+        ));
+    }
+
+    if dn.trim().is_empty() || !dn.chars().all(|c| !c.is_control()) {
+        return Err(AppError::Validation(
+            "DN не передан или содержит управляющие символы".into(),
         ));
     }
 
@@ -149,12 +161,19 @@ pub async fn note_password_copied(
 /// (тексты LDAP-ошибок бывают многосотнезнаковыми).
 fn truncate_details(message: &str) -> String {
     const MAX_LEN: usize = 300;
-    let single_line: String = message.chars().filter(|c| !c.is_control()).collect();
-    if single_line.chars().count() <= MAX_LEN {
-        single_line
-    } else {
-        single_line.chars().take(MAX_LEN).collect::<String>() + "…"
+    let mut result = String::new();
+    for c in message.chars() {
+        if result.chars().count() >= MAX_LEN {
+            break;
+        }
+        if !c.is_control() {
+            result.push(c);
+        }
     }
+    if result.chars().count() >= MAX_LEN {
+        result.push('…');
+    }
+    result
 }
 
 #[cfg(test)]
