@@ -16,11 +16,9 @@ use tracing::info;
 use zeroize::Zeroizing;
 
 use crate::error::AppError;
-#[cfg(windows)]
-use crate::services::audit::current_actor;
 use crate::services::audit::{AuditAction, AuditLogger};
+use crate::services::auth::authenticate;
 use crate::services::config::{ensure_connection_config, ConfigStore};
-use crate::services::ldap::{open_session, DirectoryCredentials};
 use crate::state::{AppState, Session};
 
 use super::{config_dir, run_blocking, session_guard, write_audit};
@@ -50,77 +48,43 @@ pub async fn login(
     let config = run_blocking(move || ConfigStore::load(&config_dir)).await?;
     ensure_connection_config(&config.ldap_url)?;
 
-    let base = DirectoryCredentials {
-        ldap_url: &config.ldap_url,
-        base_dn: &config.base_dn,
-        bind_dn: None,
-        password: None,
-        use_start_tls: config.use_start_tls,
-        allow_invalid_tls: config.allow_invalid_tls,
-        use_integrated_auth: false,
-    };
-
-    let (actor, integrated, account_kept, secret) = if sso.unwrap_or(false) {
-        #[cfg(windows)]
-        {
-            let creds = DirectoryCredentials {
-                use_integrated_auth: true,
-                ..base
-            };
-            let (mut ldap, _bind_ms) = open_session(&creds).await?;
-            let _ = ldap.unbind().await;
-            (current_actor(true, None), true, None, None)
-        }
-        #[cfg(not(windows))]
-        {
-            let _ = base;
-            return Err(AppError::Validation(
-                "Вход под сессией Windows доступен только в Windows-сборке".into(),
-            ));
-        }
-    } else {
-        let account = account
-            .map(|value| value.trim().to_string())
-            .filter(|value| !value.is_empty())
-            .ok_or_else(|| AppError::Validation("Укажите учётную запись".into()))?;
-        let password = password
-            .filter(|value| !value.is_empty())
-            .ok_or_else(|| AppError::Validation("Укажите пароль".into()))?;
-
-        let creds = DirectoryCredentials {
-            bind_dn: Some(&account),
-            password: Some(password.as_str()),
-            ..base
-        };
-        let (mut ldap, _bind_ms) = open_session(&creds).await?;
-        let _ = ldap.unbind().await;
-
-        let actor = match std::env::var("COMPUTERNAME").ok().filter(|v| !v.is_empty()) {
-            Some(machine) => format!("{account}@{machine}"),
-            None => account.clone(),
-        };
-        (actor, false, Some(account), Some(password))
-    };
+    let machine_name = std::env::var("COMPUTERNAME").ok().filter(|v| !v.is_empty());
+    let outcome = authenticate(
+        &config,
+        account,
+        password,
+        sso.unwrap_or(false),
+        machine_name,
+    )
+    .await?;
 
     {
         let mut guard = session_guard(&state);
         *guard = Some(Session {
-            actor: actor.clone(),
-            integrated,
-            account: account_kept,
-            password: secret,
+            actor: outcome.actor.clone(),
+            integrated: outcome.integrated,
+            account: outcome.account,
+            password: outcome.password,
         });
     }
 
-    info!(actor = %actor, integrated, "вход выполнен");
+    info!(actor = %outcome.actor, integrated = outcome.integrated, "вход выполнен");
     write_audit(
         &state,
         config.audit_enabled,
-        AuditLogger::event(actor.clone(), AuditAction::Login, actor.clone(), "OK"),
+        AuditLogger::event(
+            outcome.actor.clone(),
+            AuditAction::Login,
+            outcome.actor.clone(),
+            "OK",
+        ),
     )
     .await;
 
-    Ok(SessionInfo { actor, integrated })
+    Ok(SessionInfo {
+        actor: outcome.actor,
+        integrated: outcome.integrated,
+    })
 }
 
 /// Выход: сессия и пароль стираются из памяти немедленно.
