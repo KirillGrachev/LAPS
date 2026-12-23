@@ -3,14 +3,113 @@
 //! Секретов в модели нет: пароль входа хранится только в памяти сессии
 //! (`Zeroizing<String>`), а конфигурация - обычный JSON без учётных данных.
 
+use serde::de::Visitor;
 use serde::{Deserialize, Serialize};
 
-pub(super) fn default_theme() -> String {
-    "system".to_string()
+/// Тема интерфейса.
+///
+/// Сериализация даёт строки `light` / `dark` / `system` (`camelCase`),
+/// десериализация нормализует строку (trim + lowercase, неизвестное → `System`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Theme {
+    Light,
+    Dark,
+    System,
 }
 
-pub(super) fn default_language() -> String {
-    "ru".to_string()
+/// Язык интерфейса.
+///
+/// Сериализация даёт строки `ru` / `en` (`camelCase`), десериализация
+/// нормализует строку (trim + lowercase, неизвестное → `Ru`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Language {
+    Ru,
+    En,
+}
+
+impl<'de> Deserialize<'de> for Theme {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        struct ThemeVisitor;
+
+        impl<'de> Visitor<'de> for ThemeVisitor {
+            type Value = Theme;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result {
+                formatter.write_str("строку темы интерфейса")
+            }
+
+            fn visit_str<E>(self, value: &str) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                let normalized = value.trim().to_ascii_lowercase();
+                match normalized.as_str() {
+                    "light" => Ok(Theme::Light),
+                    "dark" => Ok(Theme::Dark),
+                    _ => Ok(Theme::System),
+                }
+            }
+
+            fn visit_string<E>(self, value: String) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                self.visit_str(&value)
+            }
+        }
+
+        deserializer.deserialize_string(ThemeVisitor)
+    }
+}
+
+impl<'de> Deserialize<'de> for Language {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        struct LanguageVisitor;
+
+        impl<'de> Visitor<'de> for LanguageVisitor {
+            type Value = Language;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result {
+                formatter.write_str("строку языка интерфейса")
+            }
+
+            fn visit_str<E>(self, value: &str) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                let normalized = value.trim().to_ascii_lowercase();
+                match normalized.as_str() {
+                    "en" => Ok(Language::En),
+                    _ => Ok(Language::Ru),
+                }
+            }
+
+            fn visit_string<E>(self, value: String) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                self.visit_str(&value)
+            }
+        }
+
+        deserializer.deserialize_string(LanguageVisitor)
+    }
+}
+
+pub(super) fn default_theme() -> Theme {
+    Theme::System
+}
+
+pub(super) fn default_language() -> Language {
+    Language::Ru
 }
 
 const fn default_true() -> bool {
@@ -38,12 +137,12 @@ pub struct AppConfig {
     /// Версия схемы конфигурации для будущих миграций.
     #[serde(default = "default_schema_version")]
     pub schema_version: u32,
-    /// Тема интерфейса: `light` | `dark` | `system`.
+    /// Тема интерфейса: `Theme` (сериализация `light`/`dark`/`system`).
     #[serde(default = "default_theme")]
-    pub theme: String,
-    /// Язык интерфейса: `ru` | `en`.
+    pub theme: Theme,
+    /// Язык интерфейса: `Language` (сериализация `ru`/`en`).
     #[serde(default = "default_language")]
-    pub language: String,
+    pub language: Language,
 
     /// Адрес контроллера домена: `ldap://dc1.company.ru` или `ldaps://...`.
     /// Пустая строка - автообнаружение через rootDSE невозможно, потребуется
@@ -99,9 +198,9 @@ impl Default for AppConfig {
 #[serde(rename_all = "camelCase")]
 pub struct SaveConfigRequest {
     #[serde(default = "default_theme")]
-    pub theme: String,
+    pub theme: Theme,
     #[serde(default = "default_language")]
-    pub language: String,
+    pub language: Language,
     #[serde(default)]
     pub ldap_url: String,
     #[serde(default)]

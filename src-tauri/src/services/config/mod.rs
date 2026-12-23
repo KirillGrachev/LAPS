@@ -5,6 +5,8 @@ mod model;
 mod store;
 mod validate;
 
-pub use model::{AppConfig, ConnectionTest, SaveConfigRequest};
+#[allow(unused_imports)]
+// Theme/Language реэкспортируются для внешнего доступа, но unused внутри lib
+pub use model::{AppConfig, ConnectionTest, Language, SaveConfigRequest, Theme};
 pub use store::ConfigStore;
 pub use validate::ensure_connection_config;

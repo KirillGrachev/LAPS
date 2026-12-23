@@ -145,8 +145,8 @@ mod tests {
 
     fn request() -> SaveConfigRequest {
         SaveConfigRequest {
-            theme: "dark".into(),
-            language: "ru".into(),
+            theme: crate::services::config::Theme::Dark,
+            language: crate::services::config::Language::Ru,
             ldap_url: "ldap://dc1.company.ru".into(),
             base_dn: "DC=company,DC=ru".into(),
             use_start_tls: false,
@@ -177,7 +177,7 @@ mod tests {
         }
 
         let loaded = ConfigStore::load(&dir).expect("load");
-        assert_eq!(loaded.theme, "dark");
+        assert_eq!(loaded.theme, crate::services::config::Theme::Dark);
         assert_eq!(loaded.base_dn, "DC=company,DC=ru");
 
         let _ = fs::remove_dir_all(&dir);
@@ -195,12 +195,12 @@ mod tests {
         ConfigStore::save(&dir, request()).expect("первое сохранение");
         let mut second = request();
         second.ldap_url = "ldaps://dc2.company.ru".into();
-        second.theme = "light".into();
+        second.theme = crate::services::config::Theme::Light;
         ConfigStore::save(&dir, second).expect("перезапись");
 
         let loaded = ConfigStore::load(&dir).expect("load");
         assert_eq!(loaded.ldap_url, "ldaps://dc2.company.ru");
-        assert_eq!(loaded.theme, "light");
+        assert_eq!(loaded.theme, crate::services::config::Theme::Light);
 
         let _ = fs::remove_dir_all(&dir);
     }

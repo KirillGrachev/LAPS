@@ -1,24 +1,12 @@
 //! Валидация и нормализация входных данных конфигурации.
+//!
+//! Тема и язык нормализуются кастомным `Deserialize` в `model.rs`
+//! (trim + lowercase, неизвестное → `System`/`Ru`), поэтому здесь
+//! они просто пропускаются как есть.
 
 use crate::error::AppError;
 
 use super::model::SaveConfigRequest;
-
-/// Приводит тему к одному из допустимых значений.
-pub(super) fn normalize_theme(theme: &str) -> String {
-    match theme.trim().to_ascii_lowercase().as_str() {
-        "light" | "dark" => theme.trim().to_ascii_lowercase(),
-        _ => "system".to_string(),
-    }
-}
-
-/// Приводит язык к одному из поддерживаемых.
-pub(super) fn normalize_language(language: &str) -> String {
-    match language.trim().to_ascii_lowercase().as_str() {
-        "en" => "en".to_string(),
-        _ => "ru".to_string(),
-    }
-}
 
 /// Автоочистка буфера: 0 (выключена) или 10..=300 секунд.
 pub(super) fn normalize_clipboard_clear(seconds: u32) -> u32 {
@@ -104,8 +92,8 @@ pub(super) fn validate_request(request: SaveConfigRequest) -> Result<SaveConfigR
     // чтобы старый конфиг не превратился в открытый канал.
     let use_start_tls = request.use_start_tls || ldap_url.starts_with("ldap://");
     Ok(SaveConfigRequest {
-        theme: normalize_theme(&request.theme),
-        language: normalize_language(&request.language),
+        theme: request.theme,
+        language: request.language,
         ldap_url,
         base_dn: validate_base_dn(&request.base_dn)?,
         use_start_tls,
@@ -134,11 +122,23 @@ mod tests {
     use super::*;
 
     #[test]
-    fn normalizes_theme_and_language() {
-        assert_eq!(normalize_theme(" Dark "), "dark");
-        assert_eq!(normalize_theme("purple"), "system");
-        assert_eq!(normalize_language("EN"), "en");
-        assert_eq!(normalize_language("de"), "ru");
+    fn deserializes_theme_and_language() {
+        // Нормализация в кастомном `Deserialize` для enum: trim + lowercase,
+        // неизвестное значение → `System`/`Ru`.
+        use crate::services::config::{Language, Theme};
+        let theme: Theme = serde_json::from_str(r#"" Dark " "#).expect("theme");
+        assert_eq!(theme, Theme::Dark);
+        let theme: Theme = serde_json::from_str(r#""purple" "#).expect("theme");
+        assert_eq!(theme, Theme::System);
+        let theme: Theme = serde_json::from_str(r#""light" "#).expect("theme");
+        assert_eq!(theme, Theme::Light);
+
+        let language: Language = serde_json::from_str(r#""EN" "#).expect("language");
+        assert_eq!(language, Language::En);
+        let language: Language = serde_json::from_str(r#""de" "#).expect("language");
+        assert_eq!(language, Language::Ru);
+        let language: Language = serde_json::from_str(r#""en" "#).expect("language");
+        assert_eq!(language, Language::En);
     }
 
     #[test]
