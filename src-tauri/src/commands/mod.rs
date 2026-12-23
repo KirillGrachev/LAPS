@@ -78,10 +78,7 @@ impl AdSession {
                 actor: session.actor.clone(),
                 integrated: session.integrated,
                 account: session.account.clone(),
-                password: session
-                    .password
-                    .as_ref()
-                    .map(|p| Zeroizing::new(p.to_string())),
+                password: session.password.clone(),
                 config,
             }),
             None if gated => Err(AppError::NotAuthenticated),
@@ -111,20 +108,44 @@ impl AdSession {
         }
     }
 
-    /// Метка режима аутентификации для диагностики (`ConnectionTest`).
-    pub fn auth_mode(&self) -> &'static str {
+    /// Режим аутентификации для диагностики (`ConnectionTest`).
+    pub fn auth_mode(&self) -> AuthMode {
         if self.integrated {
-            "integrated"
+            AuthMode::Integrated
         } else if self.account.is_some() {
-            "account"
+            AuthMode::Account
         } else {
-            "anonymous"
+            AuthMode::Anonymous
         }
     }
 
     /// Включён ли локальный аудит.
     pub fn audit_enabled(&self) -> bool {
         self.config.audit_enabled
+    }
+}
+
+/// Режим аутентификации сессии для диагностики (`ConnectionTest.authMode`).
+///
+/// Строковое представление - контракт с фронтендом: значения
+/// `"integrated"` / `"account"` / `"anonymous"` стабильны и не меняются.
+pub(crate) enum AuthMode {
+    /// Вход под текущей сессией Windows (SSO).
+    Integrated,
+    /// Явный вход по учётной записи и паролю.
+    Account,
+    /// До входа: анонимный режим.
+    Anonymous,
+}
+
+impl AuthMode {
+    /// Строковая метка режима для фронтенда и логов.
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Integrated => "integrated",
+            Self::Account => "account",
+            Self::Anonymous => "anonymous",
+        }
     }
 }
 
@@ -154,4 +175,17 @@ pub(crate) fn session_guard(state: &AppState) -> std::sync::MutexGuard<'_, Optio
 /// Путь к папке данных (для команд, не нуждающихся в сессии).
 pub(crate) fn config_dir(state: &AppState) -> &Path {
     &state.config_dir
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    /// Строковые метки режимов - контракт с фронтендом (`authMode`).
+    fn auth_mode_labels_match_frontend_contract() {
+        assert_eq!(AuthMode::Integrated.as_str(), "integrated");
+        assert_eq!(AuthMode::Account.as_str(), "account");
+        assert_eq!(AuthMode::Anonymous.as_str(), "anonymous");
+    }
 }

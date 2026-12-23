@@ -73,7 +73,7 @@ pub async fn save_config(
 pub async fn test_ldap_connection(state: State<'_, AppState>) -> Result<ConnectionTest, AppError> {
     let session = AdSession::ungated(&state).await?;
 
-    let auth_mode = session.auth_mode().to_string();
+    let auth_mode = session.auth_mode().as_str().to_string();
     let credentials = session.credentials();
     let result = crate::services::laps::test_connection(&credentials, &auth_mode).await;
 
