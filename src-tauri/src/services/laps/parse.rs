@@ -339,11 +339,11 @@ pub fn build_laps_info(entry: &NormalizedEntry) -> LapsInfo {
         .or_else(|| entry.text(ATTR_CN))
         .unwrap_or_else(|| cn_from_dn(&entry.dn));
 
-    let windows_plain = entry
+    let mut windows_plain = entry
         .text(ATTR_WIN_PASSWORD)
         .as_deref()
         .and_then(parse_windows_plain_json);
-    let legacy_password = entry.text_exact(ATTR_LEGACY_PASSWORD).map(Zeroizing::new);
+    let mut legacy_password = entry.text_exact(ATTR_LEGACY_PASSWORD).map(Zeroizing::new);
     let encrypted_present = entry.has(ATTR_WIN_ENCRYPTED);
 
     let flavor = pick_flavor(
@@ -371,16 +371,23 @@ pub fn build_laps_info(entry: &NormalizedEntry) -> LapsInfo {
     let win_expiration_present = win_expiration.is_some();
     let legacy_expiration_present = legacy_expiration.is_some();
     let rotation_possible = win_expiration_present || legacy_expiration_present;
+    // Флаги присутствия считаем до перемещения секретов, чтобы не
+    // клонировать пароль ради диагностики.
+    let legacy_present = legacy_password.is_some() || legacy_expiration.is_some();
+    let windows_plain_present = windows_plain.is_some() || win_expiration.is_some();
 
     // Без `expect`: если инвариант flavor↔windows_plain когда-нибудь
     // нарушится, карточка просто останется без пароля, а не уронит процесс.
-    let (password, account_name, updated_at) = match (flavor, windows_plain.as_ref()) {
-        (LapsFlavor::WindowsPlain, Some(plain)) => (
-            Some(plain.password.clone()),
-            plain.account_name.clone(),
-            plain.updated_at,
-        ),
-        (LapsFlavor::Legacy, _) => (legacy_password.clone(), None, None),
+    let (password, account_name, updated_at) = match (flavor, windows_plain.take()) {
+        (LapsFlavor::WindowsPlain, Some(plain)) => {
+            let WindowsPlainPassword {
+                account_name,
+                password,
+                updated_at,
+            } = plain;
+            (Some(password), account_name, updated_at)
+        }
+        (LapsFlavor::Legacy, _) => (legacy_password.take(), None, None),
         _ => (None, None, None),
     };
 
@@ -397,8 +404,8 @@ pub fn build_laps_info(entry: &NormalizedEntry) -> LapsInfo {
         decrypted: false,
         decrypt_method: None,
         decrypt_error: None,
-        legacy_present: legacy_password.is_some() || legacy_expiration.is_some(),
-        windows_plain_present: windows_plain.is_some() || win_expiration.is_some(),
+        legacy_present,
+        windows_plain_present,
         encrypted_present,
         rotation_possible,
         win_expiration_present,

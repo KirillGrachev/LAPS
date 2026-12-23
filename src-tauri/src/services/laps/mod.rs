@@ -553,7 +553,7 @@ mod tests {
 
     #[test]
     fn readable_flavors_pass_and_none_is_error() {
-        let base = LapsInfo {
+        let base = || LapsInfo {
             dn: "CN=WS01,DC=x".into(),
             computer_name: "WS01".into(),
             dns_host_name: None,
@@ -573,19 +573,19 @@ mod tests {
             win_expiration_present: true,
             legacy_expiration_present: false,
         };
-        assert!(ensure_password_readable(&base).is_ok());
+        assert!(ensure_password_readable(&base()).is_ok());
 
         let encrypted = LapsInfo {
             flavor: model::LapsFlavor::WindowsEncrypted,
             password: None,
-            ..base.clone()
+            ..base()
         };
         assert!(ensure_password_readable(&encrypted).is_ok());
 
         let none = LapsInfo {
             flavor: model::LapsFlavor::None,
             password: None,
-            ..base
+            ..base()
         };
         assert!(matches!(
             ensure_password_readable(&none),

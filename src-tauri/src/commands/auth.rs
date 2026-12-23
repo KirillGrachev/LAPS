@@ -21,6 +21,7 @@ use crate::services::auth::authenticate;
 use crate::services::config::{ensure_connection_config, ConfigStore};
 use crate::state::{AppState, Session};
 
+use super::system::clear_clipboard_if_secret;
 use super::{config_dir, run_blocking, session_guard, write_audit};
 
 /// Снимок сессии для фронтенда (без секрета).
@@ -95,6 +96,9 @@ pub async fn logout(state: State<'_, AppState>) -> Result<(), AppError> {
         guard.take()
     };
     if let Some(session) = taken {
+        // Секрет мог остаться в буфере обмена: стираем сразу после взятия
+        // сессии, до загрузки конфига и записи аудита.
+        clear_clipboard_if_secret(&state);
         let config_dir = config_dir(&state).to_path_buf();
         let audit_enabled = run_blocking(move || ConfigStore::load(&config_dir))
             .await
