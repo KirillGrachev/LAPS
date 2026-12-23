@@ -26,7 +26,7 @@ pub async fn search_computer(
 
     let actor = session.actor.clone();
     let audit_enabled = session.audit_enabled();
-    let credentials = session.credentials();
+    let credentials = session.credentials()?;
     let result = crate::services::laps::search_computer(&credentials, &query).await;
 
     match &result {
@@ -116,7 +116,7 @@ pub async fn rotate_password(
 
     let actor = session.actor.clone();
     let audit_enabled = session.audit_enabled();
-    let credentials = session.credentials();
+    let credentials = session.credentials()?;
     let result = crate::services::laps::rotate_password(&credentials, &dn, &rotation).await;
 
     let target = match &result {

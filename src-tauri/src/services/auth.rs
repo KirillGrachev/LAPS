@@ -42,7 +42,7 @@ pub async fn authenticate(
     if sso {
         #[cfg(windows)]
         {
-            let creds = build_credentials(config, None, None, true);
+            let creds = build_credentials(config, None, None, true)?;
             let (mut ldap, _bind_ms) = open_session(&creds).await?;
             log_unbind_error(&mut ldap).await;
             Ok(AuthOutcome {
@@ -67,7 +67,7 @@ pub async fn authenticate(
             Some(account.as_str()),
             Some(password.as_str()),
             false,
-        );
+        )?;
         let (mut ldap, _bind_ms) = open_session(&creds).await?;
         log_unbind_error(&mut ldap).await;
 
@@ -82,21 +82,22 @@ pub async fn authenticate(
 
 /// Единая точка сборки учётных данных: режимы входа различаются только
 /// парой `bind_dn`/`password` и флагом интегрированной аутентификации.
+/// Адрес валидируется конструктором [`DirectoryCredentials::new`].
 fn build_credentials<'a>(
     config: &'a AppConfig,
     bind_dn: Option<&'a str>,
     password: Option<&'a str>,
     use_integrated_auth: bool,
-) -> DirectoryCredentials<'a> {
-    DirectoryCredentials {
-        ldap_url: &config.ldap_url,
-        base_dn: &config.base_dn,
+) -> Result<DirectoryCredentials<'a>, AppError> {
+    DirectoryCredentials::new(
+        &config.ldap_url,
+        &config.base_dn,
         bind_dn,
         password,
-        use_start_tls: config.use_start_tls,
-        allow_invalid_tls: config.allow_invalid_tls,
+        config.use_start_tls,
+        config.allow_invalid_tls,
         use_integrated_auth,
-    }
+    )
 }
 
 /// Учётная запись явного входа: обязательна, пробелы по краям отбрасываются.

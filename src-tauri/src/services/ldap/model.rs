@@ -3,6 +3,8 @@
 use std::fmt::{self, Debug};
 use std::time::Duration;
 
+use crate::error::AppError;
+
 /// Таймаут установки соединения (и StartTLS-рукопожатия).
 pub(super) const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 /// Таймаут отдельной LDAP-операции (bind, поиск, modify, rootDSE).
@@ -11,8 +13,10 @@ pub const OPERATION_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Параметры подключения к каталогу организации.
 ///
-/// Пароль - заимствованная строка: секрет живёт в `Zeroizing<String>`
-/// у вызывающего кода и не клонируется без необходимости.
+/// Лайфтайм `'a` - осознанное заимствование: секрет живёт в `Zeroizing<String>`
+/// у вызывающего кода и не клонируется без необходимости, поэтому поля -
+/// заимствованные строки, а не владеющие `String`. Пароль нигде не копируется:
+/// он остаётся во владении вызывающего кода на весь срок жизни `'a`.
 #[derive(Clone)]
 pub struct DirectoryCredentials<'a> {
     pub ldap_url: &'a str,
@@ -22,6 +26,70 @@ pub struct DirectoryCredentials<'a> {
     pub use_start_tls: bool,
     pub allow_invalid_tls: bool,
     pub use_integrated_auth: bool,
+}
+
+impl<'a> DirectoryCredentials<'a> {
+    /// Валидирующий конструктор: проверяет адрес каталога и нормализует
+    /// параметры. Пустой `base_dn` допустим (поиск по всему каталогу).
+    ///
+    /// Для `ldap://` принудительно включает StartTLS: передавать учётные данные
+    /// по открытому соединению без шифрования недопустимо.
+    pub fn new(
+        ldap_url: &'a str,
+        base_dn: &'a str,
+        bind_dn: Option<&'a str>,
+        password: Option<&'a str>,
+        use_start_tls: bool,
+        allow_invalid_tls: bool,
+        use_integrated_auth: bool,
+    ) -> Result<Self, AppError> {
+        let url = ldap_url.trim();
+
+        let (scheme_len, is_secure) = if url.len() >= 8 && url[..8].eq_ignore_ascii_case("ldaps://")
+        {
+            (8, true)
+        } else if url.len() >= 7 && url[..7].eq_ignore_ascii_case("ldap://") {
+            (7, false)
+        } else {
+            return Err(AppError::Validation(
+                "Адрес LDAP-сервера должен начинаться с ldap:// или ldaps://".into(),
+            ));
+        };
+
+        let rest = &url[scheme_len..];
+        let authority_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+        let authority = &rest[..authority_end];
+
+        if authority.is_empty() {
+            return Err(AppError::Validation(
+                "В адресе LDAP-сервера не указан хост".into(),
+            ));
+        }
+        if authority.contains('@') {
+            return Err(AppError::Validation(
+                "Адрес LDAP-сервера не должен содержать логин и пароль (userinfo)".into(),
+            ));
+        }
+        if rest.contains('?') || rest.contains('#') {
+            return Err(AppError::Validation(
+                "Адрес LDAP-сервера не должен содержать query или fragment".into(),
+            ));
+        }
+
+        // plaintext ldap:// всегда шифруем через StartTLS; для ldaps://
+        // соединение и так защищено, флаг остаётся как передан.
+        let effective_start_tls = if is_secure { use_start_tls } else { true };
+
+        Ok(Self {
+            ldap_url: url,
+            base_dn,
+            bind_dn,
+            password,
+            use_start_tls: effective_start_tls,
+            allow_invalid_tls,
+            use_integrated_auth,
+        })
+    }
 }
 
 /// Ручная реализация `Debug`: поле `password` выводится как `<redacted>`,
@@ -46,21 +114,138 @@ impl Debug for DirectoryCredentials<'_> {
 #[cfg(test)]
 mod tests {
     use super::DirectoryCredentials;
+    use crate::error::AppError;
 
     #[test]
     /// Вывод `Debug` не содержит пароль: поле `password` скрыто как `<redacted>`.
     fn debug_output_does_not_contain_password() {
-        let creds = DirectoryCredentials {
-            ldap_url: "ldap://company.ru",
-            base_dn: "DC=company,DC=ru",
-            bind_dn: Some("CN=service,OU=Admins,DC=company,DC=ru"),
-            password: Some("secret-password"),
-            use_start_tls: true,
-            allow_invalid_tls: false,
-            use_integrated_auth: false,
-        };
+        let creds = DirectoryCredentials::new(
+            "ldap://company.ru",
+            "DC=company,DC=ru",
+            Some("CN=service,OU=Admins,DC=company,DC=ru"),
+            Some("secret-password"),
+            false,
+            false,
+            false,
+        )
+        .expect("валидный адрес");
         let formatted = format!("{:?}", creds);
         assert!(!formatted.contains("secret-password"));
         assert!(formatted.contains("<redacted>"));
+    }
+
+    #[test]
+    /// Валидный ldap:// и ldaps:// принимаются; ldap:// форсирует StartTLS.
+    fn accepts_valid_urls_and_forces_start_tls_for_ldap() {
+        let plain = DirectoryCredentials::new(
+            "ldap://company.ru",
+            "DC=company,DC=ru",
+            None,
+            None,
+            false, // StartTLS выключен вызывающим кодом
+            false,
+            false,
+        )
+        .expect("валидный ldap://");
+        assert!(
+            plain.use_start_tls,
+            "ldap:// обязан шифроваться через StartTLS"
+        );
+        assert_eq!(plain.ldap_url, "ldap://company.ru");
+
+        let secure = DirectoryCredentials::new(
+            "ldaps://company.ru:636",
+            "",
+            None,
+            None,
+            false,
+            false,
+            false,
+        )
+        .expect("валидный ldaps://");
+        assert!(
+            !secure.use_start_tls,
+            "ldaps:// не требует отдельного StartTLS"
+        );
+        assert_eq!(secure.base_dn, "", "пустой base_dn допустим");
+    }
+
+    #[test]
+    /// Адрес с userinfo отклоняется.
+    fn rejects_userinfo() {
+        let err = DirectoryCredentials::new(
+            "ldap://user:pass@company.ru",
+            "DC=company,DC=ru",
+            None,
+            None,
+            false,
+            false,
+            false,
+        )
+        .expect_err("userinfo запрещён");
+        assert!(matches!(err, AppError::Validation(_)), "{err:?}");
+    }
+
+    #[test]
+    /// Адрес с query отклоняется.
+    fn rejects_query() {
+        let err = DirectoryCredentials::new(
+            "ldap://company.ru?mode=bind",
+            "DC=company,DC=ru",
+            None,
+            None,
+            false,
+            false,
+            false,
+        )
+        .expect_err("query запрещён");
+        assert!(matches!(err, AppError::Validation(_)), "{err:?}");
+    }
+
+    #[test]
+    /// Адрес с fragment отклоняется.
+    fn rejects_fragment() {
+        let err = DirectoryCredentials::new(
+            "ldap://company.ru#fragment",
+            "DC=company,DC=ru",
+            None,
+            None,
+            false,
+            false,
+            false,
+        )
+        .expect_err("fragment запрещён");
+        assert!(matches!(err, AppError::Validation(_)), "{err:?}");
+    }
+
+    #[test]
+    /// Пустой хост и неверная схема отклоняются.
+    fn rejects_empty_host_and_bad_scheme() {
+        let no_host = DirectoryCredentials::new(
+            "ldap://",
+            "DC=company,DC=ru",
+            None,
+            None,
+            false,
+            false,
+            false,
+        )
+        .expect_err("пустой хост");
+        assert!(matches!(no_host, AppError::Validation(_)), "{no_host:?}");
+
+        let bad_scheme = DirectoryCredentials::new(
+            "http://company.ru",
+            "DC=company,DC=ru",
+            None,
+            None,
+            false,
+            false,
+            false,
+        )
+        .expect_err("не-LDAP схема");
+        assert!(
+            matches!(bad_scheme, AppError::Validation(_)),
+            "{bad_scheme:?}"
+        );
     }
 }

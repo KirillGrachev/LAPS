@@ -96,16 +96,17 @@ impl AdSession {
     ///
     /// Источник правды - сессия входа, а не черновик конфигурации:
     /// смена режима в настройках не должна ронять текущую сессию.
-    pub fn credentials(&self) -> DirectoryCredentials<'_> {
-        DirectoryCredentials {
-            ldap_url: &self.config.ldap_url,
-            base_dn: &self.config.base_dn,
-            bind_dn: self.account.as_deref(),
-            password: self.password.as_deref().map(|s| s.as_str()),
-            use_start_tls: self.config.use_start_tls,
-            allow_invalid_tls: self.config.allow_invalid_tls,
-            use_integrated_auth: self.integrated,
-        }
+    /// Адрес валидируется конструктором [`DirectoryCredentials::new`].
+    pub fn credentials(&self) -> Result<DirectoryCredentials<'_>, AppError> {
+        DirectoryCredentials::new(
+            &self.config.ldap_url,
+            &self.config.base_dn,
+            self.account.as_deref(),
+            self.password.as_deref().map(|s| s.as_str()),
+            self.config.use_start_tls,
+            self.config.allow_invalid_tls,
+            self.integrated,
+        )
     }
 
     /// Режим аутентификации для диагностики (`ConnectionTest`).
