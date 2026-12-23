@@ -419,6 +419,125 @@ impl AuditLogger {
         }
     }
 
+    /// Шифрует остаточные plaintext-записи журнала (живой `audit.log` и
+    /// gzip-архивы прошлых запусков) в DPAPI (`KMENC1:`). Вызывается при
+    /// старте приложения ДО `archive_previous_run`, чтобы журнал прошлого
+    /// запуска не ушёл в архив в незашифрованном виде. Идемпотентно:
+    /// зашифрованные и служебные строки не трогаются, а если plaintext-строк
+    /// нет - файл не перезаписывается. Ошибка одного носителя не прерывает
+    /// миграцию остальных.
+    pub fn migrate_legacy_plaintext(&self) {
+        let _guard = self.lock();
+        for path in self.archives() {
+            if let Err(e) = self.migrate_file(&path) {
+                warn!(error = %e, path = %path.display(), "миграция архива журнала не удалась");
+            }
+        }
+        let live = self.log_path();
+        if let Err(e) = self.migrate_file(&live) {
+            warn!(error = %e, path = %live.display(), "миграция audit.log не удалась");
+        }
+    }
+
+    /// Потоково читает носитель (живой файл или gzip-архив), шифрует все
+    /// plaintext-строки (не пустые, не comments, без префикса `KMENC1:`) и
+    /// атомарно подменяет файл через временный файл + rename в том же каталоге.
+    /// Каждая записанная строка завершается `\n`: файл без финального перевода
+    /// строки получит его. Если plaintext-строк не нашлось, файл нетронут.
+    fn migrate_file(&self, path: &Path) -> Result<(), AppError> {
+        if !path.exists() {
+            return Ok(());
+        }
+        let is_archive = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .map(|name| name.ends_with(ARCHIVE_SUFFIX))
+            .unwrap_or(false);
+
+        let reader: Box<dyn BufRead> = if is_archive {
+            let file = File::open(path)
+                .map_err(|e| AppError::Audit(format!("не удалось открыть архив: {e}")))?;
+            Box::new(BufReader::new(GzDecoder::new(file)))
+        } else {
+            let file = File::open(path)
+                .map_err(|e| AppError::Audit(format!("не удалось прочитать журнал: {e}")))?;
+            Box::new(BufReader::new(file))
+        };
+
+        let file_name = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or(LOG_FILE);
+        let temp = path.with_file_name(format!("{file_name}.migrate-{}.tmp", std::process::id()));
+
+        let changed = if is_archive {
+            let file = File::create(&temp)
+                .map_err(|e| AppError::Audit(format!("не удалось создать временный файл: {e}")))?;
+            let mut encoder = GzEncoder::new(file, Compression::default());
+            let changed = Self::write_migrated_lines(reader, &mut encoder)?;
+            encoder
+                .finish()
+                .map_err(|e| AppError::Audit(format!("не удалось завершить запись архива: {e}")))?;
+            changed
+        } else {
+            let mut file = File::create(&temp)
+                .map_err(|e| AppError::Audit(format!("не удалось создать временный файл: {e}")))?;
+            let changed = Self::write_migrated_lines(reader, &mut file)?;
+            file.sync_all()
+                .map_err(|e| AppError::Audit(format!("не удалось сбросить временный файл: {e}")))?;
+            changed
+        };
+        if !changed {
+            let _ = fs::remove_file(&temp);
+            return Ok(());
+        }
+
+        if let Err(e) = fs::rename(&temp, path) {
+            let _ = fs::remove_file(&temp);
+            return Err(AppError::Audit(format!("не удалось подменить журнал: {e}")));
+        }
+        tracing::info!(path = %path.display(), "plaintext-строки журнала зашифрованы");
+        Ok(())
+    }
+
+    /// Потоково читает строки носителя и пишет их в `writer` по одной,
+    /// шифруя plaintext-строки; возвращает, менялась ли хотя бы одна строка.
+    fn write_migrated_lines<W: Write>(
+        reader: Box<dyn BufRead>,
+        writer: &mut W,
+    ) -> Result<bool, AppError> {
+        let mut changed = false;
+        for line in reader.lines() {
+            let line =
+                line.map_err(|e| AppError::Audit(format!("не удалось прочитать журнал: {e}")))?;
+            let trimmed = line.trim_end();
+            let payload: String = if trimmed.is_empty()
+                || trimmed.starts_with('#')
+                || trimmed.starts_with(secure::ENCRYPTED_PREFIX)
+            {
+                line
+            } else {
+                match secure::seal_text(trimmed) {
+                    Ok(sealed) => {
+                        changed |= sealed != trimmed;
+                        sealed
+                    }
+                    Err(e) => {
+                        warn!(error = %e, "строка журнала оставлена без шифрования");
+                        trimmed.to_owned()
+                    }
+                }
+            };
+            writer
+                .write_all(payload.as_bytes())
+                .map_err(|e| AppError::Audit(format!("не удалось записать временный файл: {e}")))?;
+            writer
+                .write_all(b"\n")
+                .map_err(|e| AppError::Audit(format!("не удалось записать временный файл: {e}")))?;
+        }
+        Ok(changed)
+    }
+
     /// Пакует текущий `audit.log` в gzip-архив с меткой времени и удаляет
     /// исходный файл; затем применяет политику хранения архивов.
     /// Маловероятный конфликт имён (две ротации в одну секунду): уточняем.
@@ -625,6 +744,7 @@ fn current_user_fallback() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::Read;
 
     fn temp_dir(tag: &str) -> PathBuf {
         let dir =
@@ -632,6 +752,72 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn migrate_file_encrypts_plaintext_and_preserves_structure() {
+        let dir = temp_dir("migrate-encrypt");
+        let log = dir.join(LOG_FILE);
+        fs::write(&log, "# заголовок\nlegacy-line-1\n\nlegacy-line-2\n").unwrap();
+
+        let logger = AuditLogger::new(dir.clone());
+        logger.migrate_legacy_plaintext();
+
+        let content = fs::read_to_string(&log).unwrap();
+        let lines: Vec<&str> = content.lines().collect();
+        assert_eq!(lines.len(), 4);
+        assert_eq!(lines[0], "# заголовок");
+        assert!(lines[1].starts_with(crate::services::secure::ENCRYPTED_PREFIX));
+        assert_eq!(lines[2], "");
+        assert!(lines[3].starts_with(crate::services::secure::ENCRYPTED_PREFIX));
+        assert!(!content.contains("legacy-line-1"));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn migrate_legacy_plaintext_is_idempotent() {
+        let dir = temp_dir("migrate-idempotent");
+        let log = dir.join(LOG_FILE);
+        fs::write(&log, "# comment\nlegacy-line-1\nlegacy-line-2\n").unwrap();
+
+        let logger = AuditLogger::new(dir.clone());
+        logger.migrate_legacy_plaintext();
+        let first = fs::read_to_string(&log).unwrap();
+        logger.migrate_legacy_plaintext();
+        let second = fs::read_to_string(&log).unwrap();
+
+        assert_eq!(first, second);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn migrate_legacy_plaintext_handles_gzip_archive() {
+        let dir = temp_dir("migrate-gzip");
+        let archive_path = dir.join(format!("{ARCHIVE_PREFIX}20260101-120000{ARCHIVE_SUFFIX}"));
+        let plaintext = "# header\nlegacy-archive-line-1\nlegacy-archive-line-2\n";
+        let file = File::create(&archive_path).unwrap();
+        let mut encoder = GzEncoder::new(file, Compression::default());
+        encoder.write_all(plaintext.as_bytes()).unwrap();
+        encoder.finish().unwrap();
+
+        let logger = AuditLogger::new(dir.clone());
+        logger.migrate_legacy_plaintext();
+
+        let file = File::open(&archive_path).unwrap();
+        let mut decoded = String::new();
+        BufReader::new(GzDecoder::new(file))
+            .read_to_string(&mut decoded)
+            .unwrap();
+        let lines: Vec<&str> = decoded.lines().collect();
+        assert_eq!(lines.len(), 3);
+        assert_eq!(lines[0], "# header");
+        assert!(lines[1].starts_with(crate::services::secure::ENCRYPTED_PREFIX));
+        assert!(lines[2].starts_with(crate::services::secure::ENCRYPTED_PREFIX));
+
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
