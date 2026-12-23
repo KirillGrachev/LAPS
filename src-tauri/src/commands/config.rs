@@ -50,13 +50,7 @@ pub async fn save_config(
             None => current_actor(true, None),
         }
     };
-    let transport = if saved.ldap_url.starts_with("ldaps://") {
-        "ldaps"
-    } else if saved.use_start_tls {
-        "starttls"
-    } else {
-        "plain"
-    };
+    let transport = transport_type(&saved);
     let mut event = AuditLogger::event(
         actor,
         AuditAction::ConfigSaved,
@@ -110,10 +104,75 @@ pub async fn test_ldap_connection(state: State<'_, AppState>) -> Result<Connecti
 /// Однострочная выжимка сообщения для журнала.
 fn truncate_for_log(message: &str) -> String {
     const MAX_LEN: usize = 200;
-    let single_line: String = message.chars().filter(|c| !c.is_control()).collect();
-    if single_line.chars().count() <= MAX_LEN {
-        single_line
+    let mut result = String::with_capacity(MAX_LEN + 1);
+    let mut count = 0usize;
+    for c in message.chars() {
+        if count >= MAX_LEN {
+            break;
+        }
+        if !c.is_control() {
+            result.push(c);
+            count += 1;
+        }
+    }
+    if count >= MAX_LEN {
+        result.push('…');
+    }
+    result
+}
+
+/// Вычисляет тип транспорта по конфигурации LDAP.
+fn transport_type(config: &AppConfig) -> &'static str {
+    if config.ldap_url.starts_with("ldaps://") {
+        "ldaps"
+    } else if config.use_start_tls {
+        "starttls"
     } else {
-        single_line.chars().take(MAX_LEN).collect::<String>() + "…"
+        "plain"
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn truncates_long_message_to_single_line() {
+        let long = "ошибка ".repeat(100);
+        let truncated = truncate_for_log(&long);
+        assert!(truncated.chars().count() <= 201);
+        assert!(!truncated.contains('\n'));
+        assert!(truncate_for_log("коротко\nмногострочно").contains("коротко"));
+        assert!(!truncate_for_log("коротко\nмногострочно").contains('\n'));
+    }
+
+    #[test]
+    fn transport_type_for_ldaps_url() {
+        let config = AppConfig {
+            ldap_url: "ldaps://dc1.company.ru".to_string(),
+            use_start_tls: false,
+            ..Default::default()
+        };
+        assert_eq!(transport_type(&config), "ldaps");
+    }
+
+    #[test]
+    fn transport_type_for_starttls() {
+        let config = AppConfig {
+            ldap_url: "ldap://dc1.company.ru".to_string(),
+            use_start_tls: true,
+            ..Default::default()
+        };
+        assert_eq!(transport_type(&config), "starttls");
+    }
+
+    #[test]
+    fn transport_type_for_plain() {
+        let config = AppConfig {
+            ldap_url: "ldap://dc1.company.ru".to_string(),
+            use_start_tls: false,
+            ..Default::default()
+        };
+        assert_eq!(transport_type(&config), "plain");
     }
 }
