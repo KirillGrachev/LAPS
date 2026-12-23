@@ -71,23 +71,54 @@ pub fn open_text(line: &str) -> Result<Option<Zeroizing<String>>, AppError> {
 }
 
 #[cfg(windows)]
+mod dpapi {
+    use windows::Win32::Foundation::{LocalFree, HLOCAL};
+    use windows::Win32::Security::Cryptography::CRYPT_INTEGER_BLOB;
+
+    use super::ENTROPY;
+
+    /// Входные blob'ы (данные и энтропия) для CryptProtectData/CryptUnprotectData.
+    pub(super) fn input_blobs(data: &[u8]) -> (CRYPT_INTEGER_BLOB, CRYPT_INTEGER_BLOB) {
+        // Строки журнала на порядок короче 4 GiB, поэтому длина гарантированно
+        // помещается в u32; переполнение невозможно по построению данных.
+        let len = u32::try_from(data.len()).expect("длина данных DPAPI всегда помещается в u32");
+        (
+            CRYPT_INTEGER_BLOB {
+                cbData: len,
+                pbData: data.as_ptr() as *mut u8,
+            },
+            CRYPT_INTEGER_BLOB {
+                cbData: ENTROPY.len() as u32,
+                pbData: ENTROPY.as_ptr() as *mut u8,
+            },
+        )
+    }
+
+    /// Копирует результат DPAPI в owned-буфер, зануляет и освобождает
+    /// исходный буфер (его содержимое - секрет).
+    pub(super) unsafe fn drain_blob(output: &CRYPT_INTEGER_BLOB) -> Vec<u8> {
+        let len = output.cbData as usize;
+        let mut data = vec![0u8; len];
+        // Все обращения к pbData (копия, зануление, LocalFree) под одной
+        // проверкой на null - так буфер не трогают, даже если вызывающий
+        // код когда-то забудет свою проверку.
+        if len > 0 && !output.pbData.is_null() {
+            std::ptr::copy_nonoverlapping(output.pbData, data.as_mut_ptr(), len);
+            std::ptr::write_bytes(output.pbData, 0, len);
+            let _ = LocalFree(Some(HLOCAL(output.pbData as *mut _)));
+        }
+        data
+    }
+}
+
+#[cfg(windows)]
 fn protect(data: &[u8]) -> Result<Vec<u8>, AppError> {
     use windows::core::PCWSTR;
-    use windows::Win32::Foundation::{LocalFree, HLOCAL};
     use windows::Win32::Security::Cryptography::{
         CryptProtectData, CRYPTPROTECT_UI_FORBIDDEN, CRYPT_INTEGER_BLOB,
     };
 
-    let len = u32::try_from(data.len())
-        .map_err(|_| AppError::Internal("строка журнала слишком длинная".into()))?;
-    let input = CRYPT_INTEGER_BLOB {
-        cbData: len,
-        pbData: data.as_ptr() as *mut u8,
-    };
-    let entropy = CRYPT_INTEGER_BLOB {
-        cbData: ENTROPY.len() as u32,
-        pbData: ENTROPY.as_ptr() as *mut u8,
-    };
+    let (input, entropy) = dpapi::input_blobs(data);
     let mut output = CRYPT_INTEGER_BLOB::default();
 
     unsafe {
@@ -105,10 +136,7 @@ fn protect(data: &[u8]) -> Result<Vec<u8>, AppError> {
         if output.pbData.is_null() {
             return Err(AppError::Internal("DPAPI вернул пустой буфер".into()));
         }
-        let sealed = std::slice::from_raw_parts(output.pbData, output.cbData as usize).to_vec();
-        std::ptr::write_bytes(output.pbData, 0, output.cbData as usize);
-        let _ = LocalFree(Some(HLOCAL(output.pbData as *mut _)));
-        Ok(sealed)
+        Ok(dpapi::drain_blob(&output))
     }
 }
 
@@ -119,16 +147,7 @@ fn unprotect(data: &[u8]) -> Result<Zeroizing<Vec<u8>>, AppError> {
         CryptUnprotectData, CRYPTPROTECT_UI_FORBIDDEN, CRYPT_INTEGER_BLOB,
     };
 
-    let len = u32::try_from(data.len())
-        .map_err(|_| AppError::Audit("шифротекст журнала слишком длинный".into()))?;
-    let input = CRYPT_INTEGER_BLOB {
-        cbData: len,
-        pbData: data.as_ptr() as *mut u8,
-    };
-    let entropy = CRYPT_INTEGER_BLOB {
-        cbData: ENTROPY.len() as u32,
-        pbData: ENTROPY.as_ptr() as *mut u8,
-    };
+    let (input, entropy) = dpapi::input_blobs(data);
     let mut output = CRYPT_INTEGER_BLOB::default();
 
     unsafe {
@@ -146,9 +165,10 @@ fn unprotect(data: &[u8]) -> Result<Zeroizing<Vec<u8>>, AppError> {
         if output.pbData.is_null() {
             return Err(AppError::Audit("DPAPI вернул пустой буфер".into()));
         }
-        let plain = Zeroizing::new(
-            std::slice::from_raw_parts(output.pbData, output.cbData as usize).to_vec(),
-        );
+        // Открытый текст попадает сразу в Zeroizing-буфер; промежуточной
+        // копии (to_vec) нет, буфер DPAPI зануляется и освобождается.
+        let mut plain = Zeroizing::new(vec![0u8; output.cbData as usize]);
+        std::ptr::copy_nonoverlapping(output.pbData, plain.as_mut_ptr(), output.cbData as usize);
         std::ptr::write_bytes(output.pbData, 0, output.cbData as usize);
         let _ = LocalFree(Some(HLOCAL(output.pbData as *mut _)));
         Ok(plain)
