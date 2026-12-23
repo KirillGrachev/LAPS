@@ -27,23 +27,143 @@ pub async fn write_clipboard_text(
     text: String,
 ) -> Result<(), AppError> {
     ensure_clipboard_write_allowed(&state).await?;
+    let text = Zeroizing::new(text);
     if let Ok(mut guard) = state.clipboard_secret.lock() {
-        *guard = Some(Zeroizing::new(text.clone()));
+        *guard = Some(text.clone());
     }
-    let result = run_blocking(move || {
-        let mut clipboard = arboard::Clipboard::new()
-            .map_err(|e| AppError::Internal(format!("буфер обмена недоступен: {e}")))?;
-        clipboard
-            .set_text(text)
-            .map_err(|e| AppError::Internal(format!("не удалось записать буфер обмена: {e}")))
-    })
-    .await;
+    let result = run_blocking(move || set_clipboard_text(text.as_str())).await;
     if result.is_err() {
         if let Ok(mut guard) = state.clipboard_secret.lock() {
             *guard = None;
         }
     }
     result
+}
+
+/// Записывает текст в буфер обмена.
+///
+/// На Windows пароль не должен сохраняться в истории буфера и облачном
+/// буфере Windows, поэтому текст кладется через Win32 вместе со служебными
+/// форматами, которые эти функции отключают. На прочих платформах
+/// используется arboard (сборка для Windows - основная).
+#[cfg(windows)]
+fn set_clipboard_text(text: &str) -> Result<(), AppError> {
+    set_clipboard_text_private(text)
+}
+
+#[cfg(not(windows))]
+fn set_clipboard_text(text: &str) -> Result<(), AppError> {
+    let mut clipboard = arboard::Clipboard::new()
+        .map_err(|e| AppError::Internal(format!("буфер обмена недоступен: {e}")))?;
+    clipboard
+        .set_text(text.to_owned())
+        .map_err(|e| AppError::Internal(format!("не удалось записать буфер обмена: {e}")))
+}
+
+/// Win32-запись текста с запретом истории и облачной синхронизации.
+#[cfg(windows)]
+fn set_clipboard_text_private(text: &str) -> Result<(), AppError> {
+    use windows::core::w;
+    use windows::Win32::System::DataExchange::{
+        CloseClipboard, EmptyClipboard, OpenClipboard, RegisterClipboardFormatW,
+    };
+
+    // Другой процесс может временно держать буфер открытым - делаем несколько
+    // коротких повторов, не занимая главный поток окна.
+    let mut opened = false;
+    for _ in 0..10 {
+        if unsafe { OpenClipboard(None).is_ok() } {
+            opened = true;
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    if !opened {
+        return Err(AppError::Internal("буфер обмена недоступен".into()));
+    }
+
+    let result = (|| -> Result<(), AppError> {
+        unsafe {
+            EmptyClipboard()
+                .map_err(|e| AppError::Internal(format!("не удалось очистить буфер: {e}")))?;
+
+            // DWORD 0 - не помещать в историю/облако; Exclude... запрещает
+            // мониторам буфера обрабатывать весь набор форматов.
+            for (name, value) in [
+                (w!("CanIncludeInClipboardHistory"), 0u32),
+                (w!("CanUploadToCloudClipboard"), 0u32),
+                (w!("ExcludeClipboardContentFromMonitorProcessing"), 1u32),
+            ] {
+                let format = RegisterClipboardFormatW(name);
+                if format == 0 {
+                    return Err(AppError::Internal(
+                        "не удалось зарегистрировать служебный формат буфера".into(),
+                    ));
+                }
+                set_clipboard_dword(format, value)?;
+            }
+
+            set_clipboard_text_raw(text)
+        }
+    })();
+
+    // CloseClipboard обязателен после успешного OpenClipboard - и при ошибке.
+    let _ = unsafe { CloseClipboard() };
+    result
+}
+
+/// Кладет в буфер DWORD-значение зарегистрированного формата.
+#[cfg(windows)]
+unsafe fn set_clipboard_dword(format: u32, value: u32) -> Result<(), AppError> {
+    use windows::Win32::Foundation::{GlobalFree, HANDLE};
+    use windows::Win32::System::DataExchange::SetClipboardData;
+    use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
+
+    let hglobal = GlobalAlloc(GMEM_MOVEABLE, std::mem::size_of::<u32>())
+        .map_err(|e| AppError::Internal(format!("буфер обмена: {e}")))?;
+    let ptr = GlobalLock(hglobal);
+    if ptr.is_null() {
+        let _ = GlobalFree(Some(hglobal));
+        return Err(AppError::Internal("буфер обмена: нет памяти".into()));
+    }
+    std::ptr::write(ptr.cast::<u32>(), value);
+    // Для GMEM_MOVEABLE нулевой результат GlobalUnlock не обязательно ошибка.
+    let _ = GlobalUnlock(hglobal);
+    if let Err(e) = SetClipboardData(format, Some(HANDLE(hglobal.0))) {
+        let _ = GlobalFree(Some(hglobal));
+        return Err(AppError::Internal(format!("буфер обмена: {e}")));
+    }
+    Ok(())
+}
+
+/// Кладет текст в CF_UNICODETEXT; временный UTF-16 буфер зануляется.
+#[cfg(windows)]
+unsafe fn set_clipboard_text_raw(text: &str) -> Result<(), AppError> {
+    use windows::Win32::Foundation::{GlobalFree, HANDLE};
+    use windows::Win32::System::DataExchange::SetClipboardData;
+    use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
+    use windows::Win32::System::Ole::CF_UNICODETEXT;
+
+    let wide: Zeroizing<Vec<u16>> = Zeroizing::new(
+        text.encode_utf16()
+            .chain(std::iter::once(0))
+            .collect::<Vec<u16>>(),
+    );
+    let bytes = wide.len() * std::mem::size_of::<u16>();
+    let hglobal = GlobalAlloc(GMEM_MOVEABLE, bytes)
+        .map_err(|e| AppError::Internal(format!("буфер обмена: {e}")))?;
+    let ptr = GlobalLock(hglobal);
+    if ptr.is_null() {
+        let _ = GlobalFree(Some(hglobal));
+        return Err(AppError::Internal("буфер обмена: нет памяти".into()));
+    }
+    std::ptr::copy_nonoverlapping(wide.as_ptr(), ptr.cast::<u16>(), wide.len());
+    let _ = GlobalUnlock(hglobal);
+    if let Err(e) = SetClipboardData(u32::from(CF_UNICODETEXT.0), Some(HANDLE(hglobal.0))) {
+        let _ = GlobalFree(Some(hglobal));
+        return Err(AppError::Internal(format!("буфер обмена: {e}")));
+    }
+    Ok(())
 }
 
 /// Проверка права записи в буфер: в обычном режиме - только после входа,
