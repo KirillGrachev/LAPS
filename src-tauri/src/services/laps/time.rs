@@ -36,11 +36,14 @@ pub fn filetime_to_utc(filetime: i64) -> Option<OffsetDateTime> {
         .ok()
 }
 
-/// UTC-момент -> FILETIME.
-pub fn utc_to_filetime(datetime: OffsetDateTime) -> i64 {
-    datetime.unix_timestamp() * TICKS_PER_SECOND
-        + FILETIME_UNIX_EPOCH_DIFF
-        + (datetime.nanosecond() / 100) as i64
+/// UTC-момент -> FILETIME. `None` при переполнении i64 (вырожденные даты
+/// у границ RepresentableDateTime).
+pub fn utc_to_filetime(datetime: OffsetDateTime) -> Option<i64> {
+    datetime
+        .unix_timestamp()
+        .checked_mul(TICKS_PER_SECOND)?
+        .checked_add(FILETIME_UNIX_EPOCH_DIFF)?
+        .checked_add((datetime.nanosecond() / 100) as i64)
 }
 
 /// Разбор десятичного FILETIME из строковых атрибутов AD.
@@ -66,29 +69,15 @@ pub fn parse_filetime_hex(raw: &str) -> Option<i64> {
 /// Неоднозначные/несуществующие локальные моменты (перевод часов) отклоняются.
 pub fn parse_local_naive_to_filetime(raw: &str) -> Option<i64> {
     let trimmed = raw.trim();
-    let naive = PrimitiveDateTime::parse(
-        trimmed,
+    let formats = [
         format_description!("[year]-[month]-[day]T[hour]:[minute]:[second]"),
-    )
-    .or_else(|_| {
-        PrimitiveDateTime::parse(
-            trimmed,
-            format_description!("[year]-[month]-[day]T[hour]:[minute]"),
-        )
-    })
-    .or_else(|_| {
-        PrimitiveDateTime::parse(
-            trimmed,
-            format_description!("[year]-[month]-[day] [hour]:[minute]:[second]"),
-        )
-    })
-    .or_else(|_| {
-        PrimitiveDateTime::parse(
-            trimmed,
-            format_description!("[year]-[month]-[day] [hour]:[minute]"),
-        )
-    })
-    .ok()?;
+        format_description!("[year]-[month]-[day]T[hour]:[minute]"),
+        format_description!("[year]-[month]-[day] [hour]:[minute]:[second]"),
+        format_description!("[year]-[month]-[day] [hour]:[minute]"),
+    ];
+    let naive = formats
+        .iter()
+        .find_map(|f| PrimitiveDateTime::parse(trimmed, *f).ok())?;
 
     // Проверяем смещения вокруг момента, а не только «наивный UTC»: иначе
     // на переходе летнего времени можно получить сдвиг на час.
@@ -124,7 +113,9 @@ pub fn parse_local_naive_to_filetime(raw: &str) -> Option<i64> {
     candidates.sort_unstable();
     candidates.dedup();
     // 0 - несуществующее время, 2 - неоднозначное: оба случая отклоняем.
-    (candidates.len() == 1).then(|| utc_to_filetime(candidates[0]))
+    (candidates.len() == 1)
+        .then_some(candidates[0])
+        .and_then(utc_to_filetime)
 }
 
 /// FILETIME -> RFC 3339 в локальном часовом поясе (контракт фронтенда).
@@ -134,9 +125,10 @@ pub fn filetime_to_rfc3339_local(filetime: i64) -> Option<String> {
     utc.to_offset(offset).format(&Rfc3339).ok()
 }
 
-/// Текущий момент в FILETIME.
+/// Текущий момент в FILETIME. Текущее время всегда в диапазоне FILETIME,
+/// поэтому переполнение здесь недостижимо.
 pub fn now_filetime() -> i64 {
-    utc_to_filetime(OffsetDateTime::now_utc())
+    utc_to_filetime(OffsetDateTime::now_utc()).expect("текущее время всегда в диапазоне FILETIME")
 }
 
 /// Текущий момент в RFC 3339 с локальным смещением (для аудита).
@@ -185,11 +177,14 @@ mod tests {
     use super::*;
     use time::macros::datetime;
 
+    /// Точное FILETIME из документации MS LAPS (`t` = `1d8161b41c41cde`).
+    const MS_LAPS_REF_FILETIME: i64 = 0x1d8161b41c41cde;
+
     #[test]
     /// 2023-04-11T00:00:00Z (день выхода Windows LAPS) - эталонное значение.
     fn converts_known_filetime_values() {
         let reference = datetime!(2023-04-11 00:00:00 UTC);
-        let ft = utc_to_filetime(reference);
+        let ft = utc_to_filetime(reference).expect("конвертация");
         assert_eq!(ft, 133_256_448_000_000_000);
         assert_eq!(filetime_to_utc(ft), Some(reference));
     }
@@ -198,7 +193,7 @@ mod tests {
     /// Точность FILETIME - 100 нс; наносекундный остаток усекается.
     fn roundtrips_subsecond_precision() {
         let moment = datetime!(2026-10-05 12:34:56.1234567 UTC);
-        let ft = utc_to_filetime(moment);
+        let ft = utc_to_filetime(moment).expect("конвертация");
         let back = filetime_to_utc(ft).expect("обратная конвертация");
         assert_eq!(back.unix_timestamp(), moment.unix_timestamp());
         assert!((back.nanosecond() as i64 - moment.nanosecond() as i64).abs() < 100);
@@ -230,14 +225,23 @@ mod tests {
     /// Значение из документации MS LAPS: 1d8161b41c41cde.
     fn parses_hex_filetime_strings() {
         let ft = parse_filetime_hex("1d8161b41c41cde").expect("hex parse");
-        assert!(ft > 130_000_000_000_000_000 && ft < 140_000_000_000_000_000);
+        assert_eq!(ft, MS_LAPS_REF_FILETIME);
         assert!(filetime_to_utc(ft).is_some());
         assert_eq!(
             parse_filetime_hex("0x1d8161b41c41cde"),
-            parse_filetime_hex("1d8161b41c41cde")
+            Some(MS_LAPS_REF_FILETIME)
         );
         assert_eq!(parse_filetime_hex("zzz"), None);
         assert_eq!(parse_filetime_hex(""), None);
+    }
+
+    #[test]
+    /// Граница: i64::MAX разбирается точно, всё больше - отклоняется.
+    fn rejects_hex_filetime_overflow() {
+        let max = format!("{:x}", i64::MAX);
+        assert_eq!(parse_filetime_hex(&max), Some(i64::MAX));
+        let overflow = format!("{:x}", i128::from(i64::MAX) + 1);
+        assert_eq!(parse_filetime_hex(&overflow), None);
     }
 
     #[test]
@@ -248,6 +252,10 @@ mod tests {
         assert!(parse_local_naive_to_filetime("2026-10-07 12:00").is_some());
         assert!(parse_local_naive_to_filetime("07.10.2026 12:00").is_none());
         assert!(parse_local_naive_to_filetime("2026-13-45T99:99").is_none());
+        // Несуществующая дата отклоняется на разборе формата, find_map
+        // не должен находить «похожий» формат.
+        assert!(parse_local_naive_to_filetime("2026-02-31T12:00").is_none());
+        assert!(parse_local_naive_to_filetime("2026-02-31 12:00:00").is_none());
     }
 
     #[test]

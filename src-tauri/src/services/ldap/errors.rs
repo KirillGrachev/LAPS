@@ -14,6 +14,19 @@ pub(super) const RC_UNAVAILABLE: u32 = 52;
 pub(super) const RC_BUSY: u32 = 51;
 pub(super) const RC_NO_SUCH_OBJECT: u32 = 32;
 
+/// Маркеры в текстах ошибок AD: код причины и признаки анонимного поиска.
+const AD_DATA_MARKER: &str = "data ";
+const MARKER_BIND: &str = "bind";
+const MARKER_DSID: &str = "DSID";
+
+/// Маркеры ошибок TLS/SSL в текстах транспортных сбоев.
+const TLS_MARKERS: [&str; 3] = ["tls", "ssl", "certificate"];
+
+fn is_tls_error(text: &str) -> bool {
+    let lower = text.to_lowercase();
+    TLS_MARKERS.iter().any(|marker| lower.contains(marker))
+}
+
 /// Классификация кода результата поисковой/модифицирующей операции.
 ///
 /// Самый частый случай в боевых доменах: `rc=1` (operationsError) с текстом
@@ -42,7 +55,7 @@ pub(super) fn classify_search_result(url: &str, result: &ldap3::LdapResult) -> A
         _ => {}
     }
 
-    let mentions_bind = text.contains("bind") || text.contains("DSID");
+    let mentions_bind = text.contains(MARKER_BIND) || text.contains(MARKER_DSID);
     if result.rc == RC_OPERATIONS_ERROR && mentions_bind {
         return AppError::LdapAuth(format!(
             "сервер {url} отклонил анонимный поиск: домен требует аутентификацию. \
@@ -66,8 +79,7 @@ pub(super) fn classify_error(url: &str, error: &LdapError) -> AppError {
         LdapError::FilterParsing => AppError::Validation("Некорректный фильтр поиска LDAP".into()),
         other => {
             let text = other.to_string();
-            let lower = text.to_lowercase();
-            if lower.contains("tls") || lower.contains("certificate") || lower.contains("ssl") {
+            if is_tls_error(&text) {
                 AppError::LdapTls(text)
             } else {
                 AppError::LdapProtocol(text)
@@ -77,9 +89,9 @@ pub(super) fn classify_error(url: &str, error: &LdapError) -> AppError {
 }
 
 fn classify_io_error(url: &str, io: &std::io::Error) -> AppError {
-    let text = io.to_string().to_lowercase();
-    if text.contains("certificate") || text.contains("ssl") || text.contains("tls") {
-        return AppError::LdapTls(io.to_string());
+    let text = io.to_string();
+    if is_tls_error(&text) {
+        return AppError::LdapTls(text);
     }
     use std::io::ErrorKind;
     match io.kind() {
@@ -118,8 +130,8 @@ pub fn auth_error_text(rc: u32, text: &str) -> String {
 }
 
 fn extract_ad_data_code(text: &str) -> Option<String> {
-    let index = text.find("data ")?;
-    let rest = &text[index + "data ".len()..];
+    let index = text.find(AD_DATA_MARKER)?;
+    let rest = &text[index + AD_DATA_MARKER.len()..];
     let code: String = rest.chars().take_while(|c| c.is_ascii_hexdigit()).collect();
     if code.is_empty() {
         None
@@ -172,6 +184,25 @@ mod tests {
             }
             other => panic!("ожидался LdapAuth, получен {other:?}"),
         }
+    }
+
+    #[test]
+    /// TLS-сбой транспорта классифицируется как LdapTls, а обычный сбой -
+    /// как LdapUnreachable; текст ошибки сохраняется без изменений.
+    fn classifies_io_tls_and_network_errors() {
+        let tls_io = std::io::Error::other("invalid certificate: unknown ca");
+        match classify_error("ldaps://dc1", &LdapError::Io { source: tls_io }) {
+            AppError::LdapTls(text) => {
+                assert!(text.contains("certificate"), "{text}");
+            }
+            other => panic!("ожидался LdapTls, получен {other:?}"),
+        }
+
+        let net_io = std::io::Error::new(std::io::ErrorKind::ConnectionRefused, "отклонено");
+        assert!(matches!(
+            classify_error("ldap://dc1", &LdapError::Io { source: net_io }),
+            AppError::LdapUnreachable(_)
+        ));
     }
 
     #[test]
