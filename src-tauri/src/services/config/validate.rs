@@ -30,13 +30,11 @@ pub(super) fn validate_ldap_url(raw: &str) -> Result<String, AppError> {
             "Адрес сервера должен начинаться с ldap:// или ldaps:// (например, ldap://dc1.company.ru)".into(),
         ));
     }
-    let host_port = lower
+    let rest = url
         .split_once("://")
         .map(|(_, rest)| rest)
-        .unwrap_or_default()
-        .split('/')
-        .next()
         .unwrap_or_default();
+    let host_port = rest.split('/').next().unwrap_or_default();
     if host_port.is_empty() {
         return Err(AppError::Validation(
             "В адресе сервера не указано имя хоста".into(),
@@ -47,6 +45,21 @@ pub(super) fn validate_ldap_url(raw: &str) -> Result<String, AppError> {
             "Адрес сервера содержит недопустимые символы".into(),
         ));
     }
+    // Учётные данные в URL отклоняются: ldap3 их не поддерживает, а
+    // `user:pass@host` - типичный копипаст из LDAP Explorer, который молча
+    // превратился бы в обращение к чужому хосту.
+    if host_port.contains('@') {
+        return Err(AppError::Validation(
+            "Адрес сервера не должен содержать учётные данные (user:pass@host)".into(),
+        ));
+    }
+    // Query и фрагмент не входят в адрес LDAP-сервера: наличие этих
+    // символов означает, что в поле введён не сервер, а URL с параметрами.
+    if rest.contains('?') || rest.contains('#') {
+        return Err(AppError::Validation(
+            "Адрес сервера не должен содержать параметры запроса или фрагмент".into(),
+        ));
+    }
     // Схема нормализуется к нижнему регистру: `LDAP://DC1` - валидный URL,
     // и он не должен ломать `starts_with("ldap://")` ниже по коду.
     let scheme = if lower.starts_with("ldaps://") {
@@ -54,7 +67,6 @@ pub(super) fn validate_ldap_url(raw: &str) -> Result<String, AppError> {
     } else {
         "ldap"
     };
-    let rest = url.split_once("://").map(|(_, rest)| rest).unwrap_or("");
     Ok(format!("{scheme}://{rest}"))
 }
 
@@ -182,6 +194,23 @@ mod tests {
             validate_ldap_url("ldap://dc1 company.ru"),
             Err(AppError::Validation(_))
         ));
+        // Учётные данные и query/fragment в адресе сервера отклоняются.
+        for raw in [
+            "ldap://user:pass@dc1",
+            "ldap://user@dc1",
+            "ldap://dc1?x=y",
+            "ldap://dc1#x",
+        ] {
+            assert!(
+                matches!(validate_ldap_url(raw), Err(AppError::Validation(_))),
+                "ожидалась ошибка валидации для {raw:?}"
+            );
+        }
+        // Порт в host - обычная часть адреса, не отклоняется.
+        assert_eq!(
+            validate_ldap_url("ldap://dc1:389").unwrap(),
+            "ldap://dc1:389"
+        );
     }
 
     #[test]

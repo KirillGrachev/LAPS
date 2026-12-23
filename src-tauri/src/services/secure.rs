@@ -54,8 +54,11 @@ pub fn open_text(line: &str) -> Result<Option<Zeroizing<String>>, AppError> {
             .decode(encoded)
             .map_err(|e| AppError::Audit(format!("повреждённая строка журнала: {e}")))?;
         let plain = unprotect(&sealed)?;
-        let text = String::from_utf8(plain.to_vec())
-            .map_err(|e| AppError::Audit(format!("некорректная кодировка журнала: {e}")))?;
+        // `plain.to_vec()` оставлял бы незатёртую копию открытого текста;
+        // проверяем UTF-8 по самому Zeroizing-буферу и не печатаем байты в ошибке.
+        let text = std::str::from_utf8(plain.as_slice())
+            .map_err(|_| AppError::Audit("некорректная кодировка журнала".into()))?
+            .to_string();
         Ok(Some(Zeroizing::new(text)))
     }
     #[cfg(not(windows))]

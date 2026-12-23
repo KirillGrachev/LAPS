@@ -127,11 +127,30 @@ pub async fn search(
 /// строковые и бинарные - причём бинарное значение, случайно оказавшееся
 /// валидным UTF-8, попадает в строковые. `NormalizedEntry` скрывает эти
 /// детали: `text()` и `binary()` ищут по обоим картам.
-#[derive(Debug, Clone)]
 pub struct NormalizedEntry {
     pub dn: String,
     attrs: HashMap<String, Vec<String>>,
     bins: HashMap<String, Vec<Vec<u8>>>,
+}
+
+/// Отладочный вывод не печатает значения атрибутов: записи содержат
+/// LAPS-секреты, а derive печатал бы их целиком и утёк бы в логи через `{:?}`.
+/// Печатается только DN и имена атрибутов - они не секретны и достаточны
+/// для диагностики поиска.
+impl std::fmt::Debug for NormalizedEntry {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut attr_names: Vec<&str> = self.attrs.keys().map(String::as_str).collect();
+        attr_names.sort_unstable();
+        let mut bin_names: Vec<&str> = self.bins.keys().map(String::as_str).collect();
+        bin_names.sort_unstable();
+        f.debug_struct("NormalizedEntry")
+            .field("dn", &self.dn)
+            .field("attr_count", &self.attrs.len())
+            .field("attrs", &attr_names)
+            .field("bin_count", &self.bins.len())
+            .field("bins", &bin_names)
+            .finish()
+    }
 }
 
 impl NormalizedEntry {
@@ -285,5 +304,29 @@ mod tests {
             entry.text_exact("ms-mcs-admpwd").as_deref(),
             Some("  pass with spaces  ")
         );
+    }
+
+    #[test]
+    fn debug_never_prints_secret_values() {
+        let raw = SearchEntry {
+            dn: "CN=WS01,DC=company,DC=ru".to_string(),
+            attrs: HashMap::from([(
+                "msLAPS-Password".to_string(),
+                vec!["Sup3r-Secret-Value".to_string()],
+            )]),
+            bin_attrs: HashMap::from([(
+                "msLAPS-EncryptedPassword".to_string(),
+                vec![vec![0xDE, 0xAD, 0xBE, 0xEF]],
+            )]),
+        };
+        let entry = NormalizedEntry::from_search(raw);
+        let debug = format!("{entry:?}");
+        // Значения секретов не попадают в отладочный вывод.
+        assert!(!debug.contains("Sup3r-Secret-Value"));
+        assert!(!debug.contains("0xDE"));
+        // DN и имена атрибутов печатаются - они не секретны и нужны для диагностики.
+        assert!(debug.contains("CN=WS01"));
+        assert!(debug.contains("mslaps-password"));
+        assert!(debug.contains("mslaps-encryptedpassword"));
     }
 }
