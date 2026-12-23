@@ -3,7 +3,7 @@
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
 
 use tauri::{AppHandle, Manager};
 use zeroize::Zeroizing;
@@ -45,11 +45,14 @@ pub struct AppState {
     pub session: Arc<Mutex<Option<Session>>>,
     /// Последний пароль, положенный в буфер обмена: нужен, чтобы очистить
     /// буфер при закрытии приложения, если таймер не успел.
-    pub clipboard_secret: Arc<Mutex<Option<Zeroizing<String>>>>,
+    /// `RwLock`, а не `Mutex`: чтение секрета (сверка с буфером при закрытии)
+    /// не должно блокировать запись нового секрета.
+    pub clipboard_secret: Arc<RwLock<Option<Zeroizing<String>>>>,
     /// Нормальные границы последнего окна: заменяет статический `NORMAL_BOUNDS`
     /// в `window_state.rs`. Хранится в `AppState`, функции извлекают его
-    /// через `try_state::<AppState>()`.
-    pub(crate) last_normal_bounds: Arc<Mutex<Option<NormalBounds>>>,
+    /// через `try_state::<AppState>()`. `RwLock`: чтение границ при сохранении
+    /// окна встречается чаще, чем запись при перемещении/изменении размера.
+    pub(crate) last_normal_bounds: Arc<RwLock<Option<NormalBounds>>>,
 }
 
 impl AppState {
@@ -67,8 +70,8 @@ impl AppState {
             audit,
             config_dir,
             session: Arc::new(Mutex::new(None)),
-            clipboard_secret: Arc::new(Mutex::new(None)),
-            last_normal_bounds: Arc::new(Mutex::new(None)),
+            clipboard_secret: Arc::new(RwLock::new(None)),
+            last_normal_bounds: Arc::new(RwLock::new(None)),
         })
     }
 }
@@ -113,24 +116,43 @@ fn migrate_log_file(source: &Path, target: &Path) {
             to = %target.display(),
             "файл журнала перенесён в logs"
         ),
-        Err(rename_error) => match fs::copy(source, target) {
-            Ok(_) => {
-                let _ = fs::remove_file(source);
-                tracing::info!(
-                    from = %source.display(),
-                    to = %target.display(),
-                    "файл журнала скопирован в logs"
-                );
+        Err(rename_error) => {
+            // Копируем во временный файл в том же каталоге и переименовываем
+            // только после успеха: иначе оборванное копирование оставит
+            // неполный журнал, а следующий запуск примет его за готовый.
+            let staging = staging_log_path(target);
+            match fs::copy(source, &staging).and_then(|_| fs::rename(&staging, target)) {
+                Ok(_) => {
+                    let _ = fs::remove_file(source);
+                    tracing::info!(
+                        from = %source.display(),
+                        to = %target.display(),
+                        "файл журнала скопирован в logs"
+                    );
+                }
+                Err(move_error) => {
+                    let _ = fs::remove_file(&staging);
+                    tracing::warn!(
+                        from = %source.display(),
+                        to = %target.display(),
+                        rename_error = %rename_error,
+                        move_error = %move_error,
+                        "не удалось завершить перенос файла журнала в logs"
+                    );
+                }
             }
-            Err(copy_error) => tracing::warn!(
-                from = %source.display(),
-                to = %target.display(),
-                rename_error = %rename_error,
-                copy_error = %copy_error,
-                "не удалось перенести файл журнала в logs"
-            ),
-        },
+        }
     }
+}
+
+/// Временный файл для атомарного переноса: в том же каталоге, что и цель,
+/// чтобы переименование осталось одно-томным.
+fn staging_log_path(target: &Path) -> PathBuf {
+    let file_name = target
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("audit.log");
+    target.with_file_name(format!(".{file_name}.migrating"))
 }
 
 /// Имя папки данных - как у продукта, а не reverse-DNS identifier Tauri.
@@ -266,14 +288,29 @@ fn has_application_data(dir: &Path) -> bool {
 
 /// Рекурсивное копирование для случая, когда rename недоступен
 /// (например, каталоги на разных томах).
+///
+/// Ссылки не раскрываем при обходе: берём `symlink_metadata`, иначе
+/// каталог-ссылка увела бы рекурсию за пределы source (на Windows
+/// `file_type` раскрывает ссылку). Файл-ссылка копируется по содержимому,
+/// каталог-ссылка пропускается - миграция не должна обходить чужие каталоги.
 fn copy_dir_all(source: &Path, target: &Path) -> io::Result<()> {
     fs::create_dir_all(target)?;
     for entry in fs::read_dir(source)? {
         let entry = entry?;
-        let file_type = entry.file_type()?;
+        let file_type = fs::symlink_metadata(entry.path())?.file_type();
         let destination = target.join(entry.file_name());
         if file_type.is_dir() {
             copy_dir_all(&entry.path(), &destination)?;
+        } else if file_type.is_symlink() {
+            // Раскрываем ссылку, чтобы отличить файл от каталога: каталог
+            // за пределами source пропускаем, файл копируем по содержимому.
+            if fs::metadata(entry.path())
+                .map(|meta| meta.is_dir())
+                .unwrap_or(false)
+            {
+                continue;
+            }
+            fs::copy(entry.path(), destination)?;
         } else {
             fs::copy(entry.path(), destination)?;
         }
@@ -317,6 +354,57 @@ mod tests {
 
         fs::write(root.join("logs").join("audit.log"), "audit").expect("audit log");
         assert!(has_application_data(&root));
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn copies_nested_directory_without_symlinks() {
+        let root =
+            std::env::temp_dir().join(format!("kmaruda-laps-copy-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let source = root.join("source");
+        fs::create_dir_all(source.join("nested")).expect("source dirs");
+        fs::write(source.join("root.txt"), "root").expect("root file");
+        fs::write(source.join("nested").join("inner.txt"), "inner").expect("inner file");
+
+        let target = root.join("target");
+        copy_dir_all(&source, &target).expect("copy");
+
+        assert_eq!(fs::read(target.join("root.txt")).expect("root"), b"root");
+        assert_eq!(
+            fs::read(target.join("nested").join("inner.txt")).expect("inner"),
+            b"inner"
+        );
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn migrate_log_file_moves_source_and_skips_existing_target() {
+        let root =
+            std::env::temp_dir().join(format!("kmaruda-laps-migrate-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).expect("root");
+
+        let source = root.join("audit.log");
+        let target = root.join("logs").join("audit.log");
+        fs::create_dir_all(target.parent().expect("logs")).expect("logs dir");
+        fs::write(&source, "old log").expect("source");
+
+        migrate_log_file(&source, &target);
+
+        assert!(target.exists());
+        assert!(!source.exists());
+        assert_eq!(fs::read(&target).expect("target"), b"old log");
+        assert!(!root.join("logs").join(".audit.log.migrating").exists());
+
+        // Если цель уже есть: источник не трогаем, содержимое цели сохраняем.
+        fs::write(&source, "new log").expect("source again");
+        fs::write(&target, "kept log").expect("target again");
+        migrate_log_file(&source, &target);
+        assert_eq!(fs::read(&target).expect("target"), b"kept log");
+        assert_eq!(fs::read(&source).expect("source"), b"new log");
 
         let _ = fs::remove_dir_all(&root);
     }

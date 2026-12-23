@@ -28,12 +28,12 @@ pub async fn write_clipboard_text(
 ) -> Result<(), AppError> {
     ensure_clipboard_write_allowed(&state).await?;
     let text = Zeroizing::new(text);
-    if let Ok(mut guard) = state.clipboard_secret.lock() {
+    if let Ok(mut guard) = state.clipboard_secret.write() {
         *guard = Some(text.clone());
     }
     let result = run_blocking(move || set_clipboard_text(text.as_str())).await;
     if result.is_err() {
-        if let Ok(mut guard) = state.clipboard_secret.lock() {
+        if let Ok(mut guard) = state.clipboard_secret.write() {
             *guard = None;
         }
     }
@@ -207,7 +207,7 @@ pub async fn clear_clipboard_if_equals(
     })
     .await?;
     if cleared {
-        if let Ok(mut guard) = state.clipboard_secret.lock() {
+        if let Ok(mut guard) = state.clipboard_secret.write() {
             *guard = None;
         }
     }
@@ -220,24 +220,33 @@ pub async fn clear_clipboard_if_equals(
 /// будет повторена при следующем закрытии окна - иначе секрет остался бы в
 /// буфере навсегда, а мы об этом узнали бы только по ошибке чтения.
 pub fn clear_clipboard_if_secret(state: &AppState) {
-    let Ok(mut guard) = state.clipboard_secret.lock() else {
-        return;
+    // Read-guard отпускаем до write: std RwLock не поддерживает upgrade
+    // read->write, а держать его через операцию с буфером - это deadlock.
+    let should_clear = {
+        let Ok(guard) = state.clipboard_secret.read() else {
+            return;
+        };
+        let Some(secret) = guard.as_ref() else {
+            return;
+        };
+        let Ok(mut clipboard) = arboard::Clipboard::new() else {
+            return;
+        };
+        match clipboard.get_text() {
+            Ok(current) if current == secret.as_str() => {
+                let _ = clipboard.set_text(String::new());
+                true
+            }
+            // В буфере другое значение: чистить нечего, секрет больше не нужен.
+            Ok(_) => true,
+            // Буфер недоступен: секрет оставляем, очистка повторится при выходе.
+            Err(_) => false,
+        }
     };
-    let Some(secret) = guard.as_ref() else {
-        return;
-    };
-    let Ok(mut clipboard) = arboard::Clipboard::new() else {
-        return;
-    };
-    match clipboard.get_text() {
-        Ok(current) if current == secret.as_str() => {
-            let _ = clipboard.set_text(String::new());
+    if should_clear {
+        if let Ok(mut guard) = state.clipboard_secret.write() {
             *guard = None;
         }
-        // В буфере другое значение: чистить нечего, секрет больше не нужен.
-        Ok(_) => *guard = None,
-        // Буфер недоступен: секрет оставляем, очистка повторится при выходе.
-        Err(_) => {}
     }
 }
 

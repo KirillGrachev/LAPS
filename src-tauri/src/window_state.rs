@@ -61,14 +61,14 @@ fn remember(app: &AppHandle, bounds: NormalBounds) {
     let Some(state) = app.try_state::<AppState>() else {
         return;
     };
-    if let Ok(mut slot) = state.last_normal_bounds.lock() {
+    if let Ok(mut slot) = state.last_normal_bounds.write() {
         *slot = Some(bounds);
     };
 }
 
 fn last_normal(app: &AppHandle) -> Option<NormalBounds> {
     let state = app.try_state::<AppState>()?;
-    state.last_normal_bounds.lock().ok().and_then(|slot| *slot)
+    state.last_normal_bounds.read().ok().and_then(|slot| *slot)
 }
 
 /// Сохранённые границы похожи на развёрнутое окно? Чистые тесты без Tauri.
