@@ -26,13 +26,7 @@ pub async fn write_clipboard_text(
     state: State<'_, AppState>,
     text: String,
 ) -> Result<(), AppError> {
-    let config_dir = state.config_dir.clone();
-    let test_mode = run_blocking(move || ConfigStore::load(&config_dir))
-        .await?
-        .test_mode;
-    if !test_mode {
-        let _session = AdSession::gated(&state).await?;
-    }
+    ensure_clipboard_write_allowed(&state).await?;
     if let Ok(mut guard) = state.clipboard_secret.lock() {
         *guard = Some(Zeroizing::new(text.clone()));
     }
@@ -50,6 +44,19 @@ pub async fn write_clipboard_text(
         }
     }
     result
+}
+
+/// Проверка права записи в буфер: в обычном режиме - только после входа,
+/// в тестовом режиме сессии нет, но запись разрешена.
+async fn ensure_clipboard_write_allowed(state: &AppState) -> Result<(), AppError> {
+    let config_dir = state.config_dir.clone();
+    let test_mode = run_blocking(move || ConfigStore::load(&config_dir))
+        .await?
+        .test_mode;
+    if !test_mode {
+        let _session = AdSession::gated(state).await?;
+    }
+    Ok(())
 }
 
 /// Очищает буфер обмена, только если там лежит ожидаемое значение.
@@ -88,6 +95,10 @@ pub async fn clear_clipboard_if_equals(
 }
 
 /// Синхронная очистка при закрытии окна: таймер JS уже не успеет.
+///
+/// Если буфер не удалось прочитать, не трогаем ни буфер, ни секрет: очистка
+/// будет повторена при следующем закрытии окна - иначе секрет остался бы в
+/// буфере навсегда, а мы об этом узнали бы только по ошибке чтения.
 pub fn clear_clipboard_if_secret(state: &AppState) {
     let Ok(mut guard) = state.clipboard_secret.lock() else {
         return;
@@ -98,11 +109,16 @@ pub fn clear_clipboard_if_secret(state: &AppState) {
     let Ok(mut clipboard) = arboard::Clipboard::new() else {
         return;
     };
-    let current = clipboard.get_text().unwrap_or_default();
-    if current == secret.as_str() {
-        let _ = clipboard.set_text(String::new());
+    match clipboard.get_text() {
+        Ok(current) if current == secret.as_str() => {
+            let _ = clipboard.set_text(String::new());
+            *guard = None;
+        }
+        // В буфере другое значение: чистить нечего, секрет больше не нужен.
+        Ok(_) => *guard = None,
+        // Буфер недоступен: секрет оставляем, очистка повторится при выходе.
+        Err(_) => {}
     }
-    *guard = None;
 }
 
 /// Собирает папку диагностики: app-логи, audit-логи, конфиг без секретов.
@@ -117,18 +133,35 @@ pub async fn collect_diagnostics(app: AppHandle) -> Result<String, AppError> {
             crate::services::laps::time::archive_stamp_local()
         ));
         std::fs::create_dir_all(&target)?;
+        // Проблемы со сбором не должны ломать весь отчёт: фиксируем их и
+        // прикладываем отдельным файлом, чтобы инженер видел неполноту.
+        let mut copy_errors: Vec<String> = Vec::new();
         for name in ["config.json", "window.json"] {
             let source = config_dir.join(name);
             if source.is_file() {
-                let _ = std::fs::copy(&source, target.join(name));
-            }
-        }
-        if let Ok(entries) = std::fs::read_dir(config_dir.join("logs")) {
-            for entry in entries.flatten() {
-                if entry.path().is_file() {
-                    let _ = std::fs::copy(entry.path(), target.join(entry.file_name()));
+                if let Err(e) = std::fs::copy(&source, target.join(name)) {
+                    copy_errors.push(format!("{}: {e}", source.display()));
                 }
             }
+        }
+        match std::fs::read_dir(config_dir.join("logs")) {
+            Ok(entries) => {
+                for entry in entries.flatten() {
+                    if entry.path().is_file() {
+                        if let Err(e) = std::fs::copy(entry.path(), target.join(entry.file_name()))
+                        {
+                            copy_errors.push(format!("{}: {e}", entry.path().display()));
+                        }
+                    }
+                }
+            }
+            Err(e) => copy_errors.push(format!("logs: {e}")),
+        }
+        if !copy_errors.is_empty() {
+            let _ = std::fs::write(
+                target.join("errors.txt"),
+                format!("Ошибки сборки диагностики:\n{}", copy_errors.join("\n")),
+            );
         }
         std::fs::write(
             target.join("environment.txt"),
