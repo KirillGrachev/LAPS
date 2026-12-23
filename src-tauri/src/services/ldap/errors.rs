@@ -23,8 +23,19 @@ const MARKER_DSID: &str = "DSID";
 const TLS_MARKERS: [&str; 3] = ["tls", "ssl", "certificate"];
 
 fn is_tls_error(text: &str) -> bool {
-    let lower = text.to_lowercase();
-    TLS_MARKERS.iter().any(|marker| lower.contains(marker))
+    TLS_MARKERS
+        .iter()
+        .any(|marker| contains_ignore_ascii_case(text, marker))
+}
+
+/// Поиск подстроки без учёта регистра для ASCII-маркеров: без аллокации
+/// нижнего регистра, совпадение с `to_lowercase().contains` для ASCII-игл.
+fn contains_ignore_ascii_case(haystack: &str, needle: &str) -> bool {
+    needle.len() <= haystack.len()
+        && haystack
+            .as_bytes()
+            .windows(needle.len())
+            .any(|window| window.eq_ignore_ascii_case(needle.as_bytes()))
 }
 
 /// Классификация кода результата поисковой/модифицирующей операции.
@@ -106,6 +117,23 @@ fn classify_io_error(url: &str, io: &std::io::Error) -> AppError {
     }
 }
 
+/// Коды причин отказа аутентификации AD (MS-AD, поле `data <code>`)
+/// и их человекочитаемые расшифровки.
+const AD_AUTH_REASONS: [(&str, &str); 9] = [
+    ("525", "пользователь не найден"),
+    ("52e", "неверный логин или пароль"),
+    ("530", "вход с текущей станции запрещён политикой"),
+    ("531", "вход в это время запрещён политикой"),
+    ("532", "срок действия пароля истёк"),
+    ("533", "учётная запись отключена"),
+    ("701", "срок действия учётной записи истёк"),
+    ("773", "требуется смена пароля"),
+    (
+        "775",
+        "учётная запись заблокирована (превышено число попыток входа)",
+    ),
+];
+
 /// Человекочитаемая расшифровка отказа аутентификации AD.
 ///
 /// AD возвращает в тексте ошибки шестнадцатеричный код причины
@@ -114,19 +142,13 @@ pub fn auth_error_text(rc: u32, text: &str) -> String {
     if rc != RC_INVALID_CREDENTIALS {
         return format!("код {rc}: {}", text.trim());
     }
-    let reason = match extract_ad_data_code(text).as_deref() {
-        Some("525") => "пользователь не найден",
-        Some("52e") => "неверный логин или пароль",
-        Some("530") => "вход с текущей станции запрещён политикой",
-        Some("531") => "вход в это время запрещён политикой",
-        Some("532") => "срок действия пароля истёк",
-        Some("533") => "учётная запись отключена",
-        Some("701") => "срок действия учётной записи истёк",
-        Some("773") => "требуется смена пароля",
-        Some("775") => "учётная запись заблокирована (превышено число попыток входа)",
-        _ => return format!("отказано в аутентификации: {}", text.trim()),
-    };
-    reason.to_string()
+    extract_ad_data_code(text)
+        .as_deref()
+        .and_then(|code| AD_AUTH_REASONS.iter().find(|(known, _)| *known == code))
+        .map_or_else(
+            || format!("отказано в аутентификации: {}", text.trim()),
+            |(_, message)| message.to_string(),
+        )
 }
 
 fn extract_ad_data_code(text: &str) -> Option<String> {

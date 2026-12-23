@@ -11,7 +11,7 @@
 //! (`2026-10-07T12:00:00+03:00`) и наивные локальные строки из datetime-пикера
 //! (`2026-10-07T12:00`).
 
-use time::format_description::well_known::Rfc3339;
+use time::format_description::{well_known::Rfc3339, StaticFormatDescription};
 use time::macros::format_description;
 use time::{Duration, OffsetDateTime, PrimitiveDateTime, UtcOffset};
 
@@ -19,6 +19,7 @@ use time::{Duration, OffsetDateTime, PrimitiveDateTime, UtcOffset};
 /// (11 644 473 600 секунд × 10⁷).
 const FILETIME_UNIX_EPOCH_DIFF: i64 = 116_444_736_000_000_000;
 const TICKS_PER_SECOND: i64 = 10_000_000;
+const NANOS_PER_TICK: u32 = 100;
 
 /// FILETIME -> UTC-момент. Отклоняет вырожденные значения (0, отрицательные,
 /// за пределами представимого диапазона).
@@ -29,7 +30,7 @@ pub fn filetime_to_utc(filetime: i64) -> Option<OffsetDateTime> {
     let secs = filetime
         .checked_sub(FILETIME_UNIX_EPOCH_DIFF)?
         .div_euclid(TICKS_PER_SECOND);
-    let nanos = (filetime.rem_euclid(TICKS_PER_SECOND) * 100) as u32;
+    let nanos = (filetime.rem_euclid(TICKS_PER_SECOND) * i64::from(NANOS_PER_TICK)) as u32;
     OffsetDateTime::from_unix_timestamp(secs)
         .ok()?
         .replace_nanosecond(nanos)
@@ -43,7 +44,7 @@ pub fn utc_to_filetime(datetime: OffsetDateTime) -> Option<i64> {
         .unix_timestamp()
         .checked_mul(TICKS_PER_SECOND)?
         .checked_add(FILETIME_UNIX_EPOCH_DIFF)?
-        .checked_add((datetime.nanosecond() / 100) as i64)
+        .checked_add((datetime.nanosecond() / NANOS_PER_TICK) as i64)
 }
 
 /// Разбор десятичного FILETIME из строковых атрибутов AD.
@@ -137,26 +138,20 @@ pub fn now_rfc3339_local() -> String {
     now.format(&Rfc3339).unwrap_or_default()
 }
 
+const PRETTY_FORMAT: StaticFormatDescription =
+    format_description!("[year]-[month]-[day] [hour]:[minute]:[second].[subsecond digits:3] [offset_hour sign:mandatory]:[offset_minute]");
+
 /// Читаемый вид времени аудита: `2026-10-05 13:42:07.123 +03:00`.
 pub fn pretty_timestamp(rfc: &str) -> String {
     let Ok(dt) = OffsetDateTime::parse(rfc, &Rfc3339) else {
         return rfc.to_string();
     };
-    dt.format(format_description!(
-        "[year]-[month]-[day] [hour]:[minute]:[second].[subsecond digits:3] [offset_hour sign:mandatory]:[offset_minute]"
-    ))
-    .unwrap_or_else(|_| rfc.to_string())
+    dt.format(PRETTY_FORMAT).unwrap_or_else(|_| rfc.to_string())
 }
 
 /// Читаемый вид -> RFC 3339 (для контракта UI).
 pub fn machine_timestamp(pretty: &str) -> Option<String> {
-    let dt = OffsetDateTime::parse(
-        pretty,
-        &format_description!(
-            "[year]-[month]-[day] [hour]:[minute]:[second].[subsecond digits:3] [offset_hour sign:mandatory]:[offset_minute]"
-        ),
-    )
-    .ok()?;
+    let dt = OffsetDateTime::parse(pretty, &PRETTY_FORMAT).ok()?;
     dt.format(format_description!(
         "[year]-[month]-[day]T[hour]:[minute]:[second].[subsecond digits:3][offset_hour sign:mandatory]:[offset_minute]"
     ))
