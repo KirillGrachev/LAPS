@@ -28,6 +28,7 @@ export function PasswordResult({ result, copyPassword }: PasswordResultProps) {
     const { t, language } = useTranslation();
     const [isVisible, setIsVisible] = useState(false);
     const [copied, setCopied] = useState(false);
+    const [copying, setCopying] = useState(false);
 
     // Новая карточка (другой компьютер или новый пароль после ротации) -
     // снова маска: нельзя показывать секрет только потому, что у предыдущего
@@ -35,6 +36,7 @@ export function PasswordResult({ result, copyPassword }: PasswordResultProps) {
     useEffect(() => {
         setIsVisible(false);
         setCopied(false);
+        setCopying(false);
     }, [result?.dn, result?.password]);
 
     // Показанный пароль сам маскируется через 30 секунд.
@@ -54,7 +56,12 @@ export function PasswordResult({ result, copyPassword }: PasswordResultProps) {
 
     const handleCopy = async () => {
         // Не показываем «Готово», если clipboard.writeText упал.
-        setCopied(await copyPassword());
+        setCopying(true);
+        try {
+            setCopied(await copyPassword());
+        } finally {
+            setCopying(false);
+        }
     };
 
     return (
@@ -114,6 +121,8 @@ export function PasswordResult({ result, copyPassword }: PasswordResultProps) {
                             <button
                                 type="button"
                                 onClick={() => setIsVisible(!isVisible)}
+                                aria-label={isVisible ? t('app.hide') : t('app.show')}
+                                aria-pressed={isVisible}
                                 className="absolute right-3 top-1/2 -translate-y-1/2 p-2 text-muted-foreground hover:text-foreground transition-colors"
                                 title={isVisible ? t('app.hide') : t('app.show')}
                             >
@@ -130,6 +139,8 @@ export function PasswordResult({ result, copyPassword }: PasswordResultProps) {
                         type="button"
                         onClick={() => void handleCopy()}
                         disabled={!result.password}
+                        aria-label={copied ? t('app.ready') : t('search.copyBtn')}
+                        aria-busy={copying}
                         className={`relative font-bold h-[48px] sm:h-[52px] px-6 transition-colors w-full sm:w-[180px] sm:min-w-[180px] flex-shrink-0 ${
                             copied ? 'bg-green-600 hover:bg-green-700 border-transparent text-white' : ''
                         }`}

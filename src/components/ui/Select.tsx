@@ -55,6 +55,19 @@ export function Select<T extends string | number>({
     const selected = options[selectedIndex];
     const optionId = (index: number) => `${listId}-option-${index}`;
 
+    // При смене списка или выбранного значения activeIndex должен следовать
+    // за реально выбранным пунктом, иначе индекс устаревает и выходит за
+    // пределы options. При открытии списка не трогаем: клавиши ArrowDown/
+    // ArrowUp задают собственный стартовый индекс сами.
+    useEffect(() => {
+        setActiveIndex(selectedIndex);
+    }, [options, value, selectedIndex]);
+
+    // После закрытия активный пункт возвращается к выбранному.
+    useEffect(() => {
+        if (!open) setActiveIndex(selectedIndex);
+    }, [open, selectedIndex]);
+
     useEffect(() => {
         if (!open) return;
         const onPointerDown = (e: MouseEvent) => {
@@ -146,7 +159,9 @@ export function Select<T extends string | number>({
                 aria-haspopup="listbox"
                 aria-expanded={open}
                 aria-controls={open ? listId : undefined}
-                aria-activedescendant={open ? optionId(activeIndex) : undefined}
+                aria-activedescendant={
+                    open && options.length > 0 ? optionId(activeIndex) : undefined
+                }
                 disabled={disabled}
                 onClick={() => {
                     if (!open) setActiveIndex(selectedIndex);

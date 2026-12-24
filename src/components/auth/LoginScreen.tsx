@@ -126,8 +126,9 @@ export function LoginScreen({ onOpenSettings }: LoginScreenProps) {
                             />
                             <button
                                 type="button"
-                                tabIndex={-1}
                                 onClick={() => setShowPassword((v) => !v)}
+                                aria-label={showPassword ? t('app.hide') : t('app.show')}
+                                aria-pressed={showPassword}
                                 className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1.5 text-muted-foreground hover:text-foreground transition-colors"
                                 title={showPassword ? t('app.hide') : t('app.show')}
                             >
