@@ -5,7 +5,7 @@
 | Tool                      | Version                              | Notes                                                                 |
 | ------------------------- | ------------------------------------ | --------------------------------------------------------------------- |
 | Windows                   | 10/11 or Server 2019+                | The app targets WebView2; packaging is Windows-only                   |
-| Node.js                   | 20 or newer (22 in CI)               | npm ships with it                                                     |
+| Node.js                   | 22 or newer (22 in CI)               | npm ships with it                                                     |
 | Rust                      | 1.92 or newer, MSVC toolchain        | `rustup default stable-x86_64-pc-windows-msvc`                        |
 | Visual Studio Build Tools | 2022, "Desktop development with C++" | Includes the Windows 10/11 SDK and MSVC v143                          |
 | WebView2 Runtime          | Evergreen                            | Present on current Windows; the installer also bundles a bootstrapper |
@@ -83,24 +83,23 @@ the product icon comes from `icons/icon.ico`.
 
 ## Code signing
 
-Unsigned builds trigger SmartScreen. To sign, set the standard Tauri variables
-before `npm run tauri build`:
-
-```powershell
-$env:TAURI_SIGNING_PRIVATE_KEY = "..."
-$env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD = "..."
-```
-
-Alternatively configure `bundle.windows.certificateThumbprint` and
-`bundle.windows.digestAlgorithm` in `src-tauri/tauri.conf.json` for a
-certificate installed in the user store. Keep the private key out of the
-repository and CI logs. The bundled `scripts/sign-windows.ps1` signs the latest
-NSIS installer with `signtool`:
+Unsigned builds trigger SmartScreen. Windows signing (Authenticode) uses a
+certificate from the Windows certificate store. The bundled
+`scripts/sign-windows.ps1` signs the latest NSIS installer with `signtool`:
 
 ```powershell
 $env:CODE_SIGN_CERT_SHA1 = "<certificate thumbprint>"
 npm run sign:windows
 ```
+
+The thumbprint must be a 40-hex SHA-1 value of the certificate.
+Alternatively configure `bundle.windows.certificateThumbprint` and
+`bundle.windows.digestAlgorithm` in `src-tauri/tauri.conf.json` for the same
+certificate. Keep signing secrets out of the repository and CI logs.
+
+`TAURI_SIGNING_PRIVATE_KEY` and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` are not
+Windows signing keys: they only sign the Tauri updater artifacts. Setting them
+does not sign the installer and does not silence SmartScreen.
 
 The release workflow currently publishes the unsigned installer and its
 SHA-256; add the signing step there once a certificate is available.
