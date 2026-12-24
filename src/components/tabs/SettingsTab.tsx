@@ -141,8 +141,12 @@ export function SettingsTab({ preAuth = false, onBackToLogin }: SettingsTabProps
         if (!dirty) setDraft(toSaveRequest(config));
     }, [config, dirty]);
 
+    // Ref обновляем синхронно: handleTest и автосохранение должны видеть
+    // последний черновик, а не состояние до текущего рендера.
     const patch = (partial: Partial<SaveConfigRequest>) => {
-        setDraft((prev) => ({ ...prev, ...partial }));
+        const next = { ...draftRef.current, ...partial };
+        draftRef.current = next;
+        setDraft(next);
         setDirty(true);
     };
 
@@ -160,7 +164,7 @@ export function SettingsTab({ preAuth = false, onBackToLogin }: SettingsTabProps
         }
         if (!hasCompleteLdapUrl(draft.ldapUrl)) return;
         const timer = window.setTimeout(async () => {
-            const saved = await saveConfig(draft, { silent: true });
+            const saved = await saveConfig(draftRef.current, { silent: true });
             if (!saved) return;
             // Пока шёл save, пользователь мог продолжить печатать.
             if (JSON.stringify(draftRef.current) === JSON.stringify(toSaveRequest(saved))) {
@@ -180,7 +184,7 @@ export function SettingsTab({ preAuth = false, onBackToLogin }: SettingsTabProps
         if (testModeBusy || value === config.testMode) return;
         setTestModeBusy(true);
         patch({ testMode: value });
-        const saved = await saveConfig({ ...draft, testMode: value }, { silent: true });
+        const saved = await saveConfig(draftRef.current, { silent: true });
         setTestModeBusy(false);
         if (!saved) {
             patch({ testMode: config.testMode });
