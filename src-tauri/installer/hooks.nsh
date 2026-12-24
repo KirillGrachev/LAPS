@@ -26,17 +26,25 @@
 !macroend
 
 !macro NSIS_HOOK_PREINSTALL
-  nsExec::ExecToLog 'taskkill /IM "KMAruda LAPS.exe"'
+  nsExec::ExecToLog 'taskkill /T /IM "KMAruda LAPS.exe"'
+  Pop $0
+  nsExec::ExecToLog 'taskkill /T /IM "kmaruda-laps.exe"'
   Pop $0
   Sleep 1500
-  nsExec::ExecToLog 'taskkill /F /IM "KMAruda LAPS.exe"'
+  nsExec::ExecToLog 'taskkill /T /F /IM "KMAruda LAPS.exe"'
+  Pop $0
+  nsExec::ExecToLog 'taskkill /T /F /IM "kmaruda-laps.exe"'
   Pop $0
 !macroend
 
 !macro NSIS_HOOK_PREUNINSTALL
-  nsExec::ExecToLog 'taskkill /IM "KMAruda LAPS.exe"'
+  nsExec::ExecToLog 'taskkill /T /IM "KMAruda LAPS.exe"'
+  Pop $0
+  nsExec::ExecToLog 'taskkill /T /IM "kmaruda-laps.exe"'
   Pop $0
   Sleep 1500
-  nsExec::ExecToLog 'taskkill /F /IM "KMAruda LAPS.exe"'
+  nsExec::ExecToLog 'taskkill /T /F /IM "KMAruda LAPS.exe"'
+  Pop $0
+  nsExec::ExecToLog 'taskkill /T /F /IM "kmaruda-laps.exe"'
   Pop $0
 !macroend

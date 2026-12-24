@@ -159,9 +159,7 @@ export function Select<T extends string | number>({
                 aria-haspopup="listbox"
                 aria-expanded={open}
                 aria-controls={open ? listId : undefined}
-                aria-activedescendant={
-                    open && options.length > 0 ? optionId(activeIndex) : undefined
-                }
+                aria-activedescendant={open && options.length > 0 ? optionId(activeIndex) : undefined}
                 disabled={disabled}
                 onClick={() => {
                     if (!open) setActiveIndex(selectedIndex);
