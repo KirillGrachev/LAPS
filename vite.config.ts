@@ -2,6 +2,8 @@
  * Конфигурация Vite для Tauri-фронтенда: не гасить вывод rust (clearScreen),
  * фиксированный порт 1420 — Tauri ждёт именно его и падает, если порт занят,
  * `src-tauri` не watchится.
+ * Default host — `127.0.0.1`, а не `false`/`localhost`: на Windows `localhost`
+ * может резолвиться в `::1`, и Tauri `devUrl`/Playwright по `127.0.0.1` сервера не видят.
  */
 import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
@@ -17,7 +19,7 @@ export default defineConfig({
     server: {
         port: 1420,
         strictPort: true,
-        host: process.env.TAURI_DEV_HOST || false,
+        host: process.env.TAURI_DEV_HOST || '127.0.0.1',
         hmr: process.env.TAURI_DEV_HOST
             ? {
                   protocol: 'ws',
