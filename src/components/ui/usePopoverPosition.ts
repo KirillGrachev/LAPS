@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useLayoutEffect, useState } from 'react';
 import type { RefObject } from 'react';
 
 export interface PopoverStyle {
@@ -30,7 +30,9 @@ export function usePopoverPosition(
 ): PopoverStyle | null {
     const [style, setStyle] = useState<PopoverStyle | null>(null);
 
-    useEffect(() => {
+    // useLayoutEffect: первая позиция вычисляется до отрисовки кадра, иначе
+    // попап на первом кадре мигнёт в неверной позиции.
+    useLayoutEffect(() => {
         if (!open) {
             setStyle(null);
             return;
@@ -68,6 +70,16 @@ export function usePopoverPosition(
         };
         compute();
 
+        // Пересчёт при изменении размера якоря: раскрытый список меняет
+        // габариты, и клампы по краям окна должны пересчитаться.
+        // Guard на ResizeObserver: его нет в jsdom-тестах.
+        let observer: ResizeObserver | null = null;
+        const anchor = anchorRef.current;
+        if (typeof ResizeObserver === 'function' && anchor) {
+            observer = new ResizeObserver(() => compute());
+            observer.observe(anchor);
+        }
+
         // При изменении окна не закрываем поповер, а пересчитываем позицию:
         // иначе открытый список исчезает до повторного открытия. Resize может
         // породить scroll-событие от пересчёта layout — его игнорируем.
@@ -86,6 +98,7 @@ export function usePopoverPosition(
         return () => {
             window.removeEventListener('resize', onResize);
             document.removeEventListener('scroll', close, true);
+            observer?.disconnect();
         };
     }, [open, anchorRef, width, height, margin]);
 

@@ -10,6 +10,11 @@ interface ThemeContextType {
 
 const ThemeContext = createContext<ThemeContextType | undefined>(undefined);
 
+function resolveTheme(theme: Theme): 'light' | 'dark' {
+    if (theme !== 'system') return theme === 'dark' ? 'dark' : 'light';
+    return window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+}
+
 /**
  * Тема полностью управляется конфигурацией бэкенда (`config.theme`):
  * смена темы в настройках сохраняет конфиг и применяется здесь.
@@ -24,8 +29,7 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
     /** Мгновенно применяет тему до сохранения конфига. */
     const previewTheme = (next: Theme) => {
         const root = window.document.documentElement;
-        const nextResolved: 'light' | 'dark' =
-            next === 'system' ? (window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light') : next;
+        const nextResolved = resolveTheme(next);
         setResolvedTheme(nextResolved);
         root.classList.add('theme-transitioning');
         root.classList.toggle('dark', nextResolved === 'dark');
@@ -38,21 +42,15 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
 
         const root = window.document.documentElement;
         const updateTheme = () => {
-            const currentResolved: 'light' | 'dark' =
-                theme === 'system'
-                    ? window.matchMedia('(prefers-color-scheme: dark)').matches
-                        ? 'dark'
-                        : 'light'
-                    : theme === 'dark'
-                      ? 'dark'
-                      : 'light';
+            const currentResolved = resolveTheme(theme);
 
             setResolvedTheme(currentResolved);
 
             const isChanging = (currentResolved === 'dark') !== root.classList.contains('dark');
             if (isChanging && !isInitialMount.current) {
                 root.classList.add('theme-transitioning');
-                setTimeout(() => root.classList.remove('theme-transitioning'), 500);
+                window.clearTimeout(transitionTimer.current);
+                transitionTimer.current = window.setTimeout(() => root.classList.remove('theme-transitioning'), 500);
             }
 
             if (currentResolved === 'dark') {
@@ -72,6 +70,11 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
         mediaQuery.addEventListener('change', handleChange);
         return () => mediaQuery.removeEventListener('change', handleChange);
     }, [theme, isLoaded]);
+
+    // Очистка таймера перехода только при размонтировании: cleanup основного
+    // эффекта ломал бы связку preview -> save (после сохранения конфига
+    // класс theme-transitioning оставался бы навсегда).
+    useEffect(() => () => window.clearTimeout(transitionTimer.current), []);
 
     return <ThemeContext.Provider value={{ theme, resolvedTheme, previewTheme }}>{children}</ThemeContext.Provider>;
 }

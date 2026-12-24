@@ -24,4 +24,27 @@ describe('ConfirmDialog: доступность', () => {
         fireEvent.keyDown(document, { key: 'Escape' });
         expect(onCancel).toHaveBeenCalledTimes(1);
     });
+
+    it('фокус остаётся внутри диалога при смене busy, а Escape блокируется', () => {
+        const onCancel = vi.fn();
+        const props = {
+            open: true,
+            title: 'Удалить?',
+            message: 'Действие необратимо',
+            confirmLabel: 'Удалить',
+            cancelLabel: 'Отмена',
+            onConfirm: () => undefined,
+            onCancel,
+        };
+        const { rerender } = render(<ConfirmDialog {...props} />);
+
+        const dialog = screen.getByRole('dialog');
+        screen.getByRole('button', { name: 'Удалить' }).focus();
+
+        rerender(<ConfirmDialog {...props} busy />);
+
+        expect(dialog.contains(document.activeElement)).toBe(true);
+        fireEvent.keyDown(document, { key: 'Escape' });
+        expect(onCancel).not.toHaveBeenCalled();
+    });
 });

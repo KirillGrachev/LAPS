@@ -34,6 +34,15 @@ export function ConfirmDialog({
     const dialogRef = useRef<HTMLDivElement>(null);
     const titleId = useId();
     const descriptionId = useId();
+    const busyRef = useRef(busy);
+    const onCancelRef = useRef(onCancel);
+
+    // busy и onCancel меняются независимо от open; держим свежие значения в
+    // refs, чтобы не перезапускать эффект фокуса и не сбрасывать позицию.
+    useEffect(() => {
+        busyRef.current = busy;
+        onCancelRef.current = onCancel;
+    }, [busy, onCancel]);
 
     useEffect(() => {
         if (!open) return;
@@ -47,9 +56,9 @@ export function ConfirmDialog({
             );
         focusables()[0]?.focus();
         const onKeyDown = (event: KeyboardEvent) => {
-            if (event.key === 'Escape' && !busy) {
+            if (event.key === 'Escape' && !busyRef.current) {
                 event.preventDefault();
-                onCancel();
+                onCancelRef.current();
             } else if (event.key === 'Tab') {
                 const items = focusables();
                 if (items.length === 0) return;
@@ -69,7 +78,7 @@ export function ConfirmDialog({
             document.removeEventListener('keydown', onKeyDown);
             previous?.focus();
         };
-    }, [busy, onCancel, open]);
+    }, [open]);
 
     return (
         <AnimatePresence>
@@ -108,6 +117,7 @@ export function ConfirmDialog({
                                 </h3>
                             </div>
                             <button
+                                type="button"
                                 onClick={onCancel}
                                 disabled={busy}
                                 className="p-1.5 rounded-lg hover:bg-surface-hover text-muted-foreground transition-colors disabled:opacity-40 shrink-0"
