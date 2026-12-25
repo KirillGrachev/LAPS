@@ -5,6 +5,7 @@ use std::path::PathBuf;
 use serde::Serialize;
 use tauri::{AppHandle, Manager, State};
 use tauri_plugin_opener::OpenerExt;
+use url::Url;
 use zeroize::Zeroizing;
 
 use crate::error::AppError;
@@ -348,10 +349,11 @@ const ALLOWED_SCHEMES: [&str; 3] = ["http", "https", "mailto"];
 ///
 /// Implemented by directly spawning the OS helper **without a shell**, so
 /// shell injection via the URL content is impossible; the scheme and characters
-/// are additionally validated against an allow-list.
+/// are additionally validated against an allow-list. The opener receives the
+/// normalized URL produced by validation, never the raw caller-supplied string.
 #[tauri::command]
 pub fn open_external(url: String) -> Result<(), AppError> {
-    validate_external_url(&url)?;
+    let normalized = validate_external_url(&url)?;
 
     #[cfg(target_os = "windows")]
     let (program, prefix): (&str, Option<&str>) = ("rundll32", Some("url.dll,FileProtocolHandler"));
@@ -364,7 +366,7 @@ pub fn open_external(url: String) -> Result<(), AppError> {
     if let Some(prefix) = prefix {
         command.arg(prefix);
     }
-    command.arg(&url);
+    command.arg(&normalized);
 
     command
         .spawn()
@@ -372,12 +374,17 @@ pub fn open_external(url: String) -> Result<(), AppError> {
     Ok(())
 }
 
-fn validate_external_url(url: &str) -> Result<(), AppError> {
+/// Validates a caller-supplied URL against the allow-list and returns the
+/// normalized form produced by the WHATWG parser. Callers must hand the opener
+/// the returned string, not the original input.
+fn validate_external_url(url: &str) -> Result<String, AppError> {
     const MAX_LEN: usize = 2048;
 
     if url.len() > MAX_LEN {
         return Err(AppError::Validation("Ссылка слишком длинная".into()));
     }
+    // Checked before parsing: the WHATWG parser strips \t\n\r, so a
+    // post-parse check would never see them.
     if url
         .chars()
         .any(|c| c.is_control() || c.is_whitespace() || c == '"' || c == '\'')
@@ -386,25 +393,104 @@ fn validate_external_url(url: &str) -> Result<(), AppError> {
             "Ссылка содержит недопустимые символы".into(),
         ));
     }
-    let scheme = url
-        .split_once("://")
-        .map(|(scheme, _)| scheme)
-        .or_else(|| url.split_once(':').map(|(scheme, _)| scheme))
-        .map(str::to_ascii_lowercase)
-        .ok_or_else(|| AppError::Validation("Ссылка без схемы".into()))?;
+    let parsed = Url::parse(url).map_err(|_| AppError::Validation("Ссылка без схемы".into()))?;
+    let scheme = parsed.scheme();
 
-    if !ALLOWED_SCHEMES.contains(&scheme.as_str()) {
+    if !ALLOWED_SCHEMES.contains(&scheme) {
         return Err(AppError::Validation(format!(
             "Схема «{scheme}» не разрешена к открытию"
         )));
     }
-    Ok(())
+
+    // Credentials in userinfo are never acceptable for any allowed scheme.
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err(AppError::Validation(
+            "Ссылка не должна содержать логин или пароль".into(),
+        ));
+    }
+
+    match scheme {
+        "http" | "https" if parsed.host().is_none() => {
+            return Err(AppError::Validation("Ссылка без хоста".into()));
+        }
+        "mailto" => {
+            // mailto carries an address in the path, never an authority.
+            if parsed.host().is_some() || parsed.port().is_some() {
+                return Err(AppError::Validation(
+                    "mailto-ссылка не должна содержать адрес сервера".into(),
+                ));
+            }
+            if parsed.path().is_empty() {
+                return Err(AppError::Validation("mailto-ссылка без адреса".into()));
+            }
+            if parsed.fragment().is_some() {
+                return Err(AppError::Validation(
+                    "mailto-ссылка не должна содержать фрагмент".into(),
+                ));
+            }
+        }
+        _ => {}
+    }
+
+    Ok(parsed.as_str().to_string())
 }
 
 #[cfg(test)]
 mod tests {
     use super::validate_external_url;
     use crate::error::AppError;
+
+    #[test]
+    fn rejects_userinfo_for_all_schemes() {
+        for bad in [
+            "https://user@github.com",
+            "https://user:pass@github.com",
+            "http://admin@host",
+        ] {
+            assert!(
+                matches!(validate_external_url(bad), Err(AppError::Validation(_))),
+                "ожидался отказ для {bad:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn rejects_mailto_with_authority_or_empty() {
+        for bad in ["mailto://user:pass@host/x", "mailto://host", "mailto:"] {
+            assert!(
+                matches!(validate_external_url(bad), Err(AppError::Validation(_))),
+                "ожидался отказ для {bad:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn allows_mailto_without_authority_and_preserves_query() {
+        assert_eq!(
+            validate_external_url("mailto:help@company.ru").unwrap(),
+            "mailto:help@company.ru"
+        );
+        assert_eq!(
+            validate_external_url("mailto:help@company.ru?subject=hi").unwrap(),
+            "mailto:help@company.ru?subject=hi"
+        );
+    }
+
+    #[test]
+    fn normalizes_scheme_case() {
+        assert_eq!(
+            validate_external_url("HTTPS://github.com").unwrap(),
+            "https://github.com/"
+        );
+    }
+
+    #[test]
+    fn rejects_http_without_host() {
+        assert!(matches!(
+            validate_external_url("http://"),
+            Err(AppError::Validation(_))
+        ));
+    }
 
     #[test]
     fn allows_http_https_mailto() {
