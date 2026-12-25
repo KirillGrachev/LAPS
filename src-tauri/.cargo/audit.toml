@@ -1,27 +1,33 @@
-# cargo-audit: явно фиксируем, почему эти advisory не относятся к продукту.
+# cargo-audit: explicit record of why these advisories do not apply to the product.
+# Each entry names a crate present in Cargo.lock but not compiled into the Windows
+# binary. Entries are pruned when the crate leaves the dependency graph.
 #
-# Продукт — Windows-приложение (LAPS/AD/KDS). Перечисленные ниже пакеты
-# приходят только через Linux/GTK/X11-стек Tauri (gtk/tao/wry, zbus) и в
-# Windows-бинарник не линкуются. Для них нет исправленных релизов в текущей
-# стабильной ветке Tauri 2.x; единственный «апгрейд» — Tauri 3 alpha.
+# The product is a Windows application (LAPS/AD/KDS). The packages below arrive
+# only through the Linux/GTK/D-Bus stack of Tauri (gtk/tao/wry, zbus) and are not
+# linked into the Windows build.
 #
-# chrono: unmaintained; сам код приложения переведён на `time`, но chrono
-# остаётся транзитивно через serde_with из Tauri.
-# proc-macro-error: unmaintained, build-time зависимость glib-macros.
-# zbus_names/zvariant/zvariant_derive: unmaintained, Linux D-Bus стек
-# single-instance/opener.
-# glib: unsound, Linux/GTK.
+# zvariant / zbus_names / zvariant_derive (RUSTSEC-2026-0370/0371/0372):
+# - Unmaintained with no fixed release; OSV reports every version affected.
+# - Locked versions: zvariant 5.15.0, zbus_names 4.3.4, zvariant_derive 5.15.0,
+#   reached only through zbus 5.19.0, which is Linux-only.
+# - `cargo tree -i zbus` and `-i zvariant` on the Windows host print nothing:
+#   the crates are absent from the Windows dependency graph.
+# - tauri-plugin-single-instance gates zbus behind cfg(target_os = "linux") and
+#   tauri-plugin-opener behind cfg(any(target_os = "linux", ...)); on Windows
+#   both fall back to windows-sys/windows.
+# - tauri-plugin-single-instance 2.5.5 is already the latest stable release;
+#   the only newer version is a Tauri 3 alpha, so upgrading is not a fix.
 #
-# Это не «скрытие уязвимостей»: RUSTSEC-2026-0592 (url) и остальные
-# реальные уязвимости исправлены обновлением зависимостей. Здесь —
-# unmaintained/unsound предупреждения неприменимой платформы.
+# glib (RUSTSEC-2024-0429): unsound, Linux/GTK; not part of the Windows build.
+#
+# These are not hidden vulnerabilities: real advisories were fixed by dependency
+# updates. Only unmaintained/unsound warnings for a platform that is never built
+# are excluded here.
 
 [advisories]
 ignore = [
-  "RUSTSEC-2026-0543",
-  "RUSTSEC-2024-0370",
-  "RUSTSEC-2026-0371",
-  "RUSTSEC-2026-0370",
-  "RUSTSEC-2026-0372",
   "RUSTSEC-2024-0429",
+  "RUSTSEC-2026-0370",
+  "RUSTSEC-2026-0371",
+  "RUSTSEC-2026-0372",
 ]

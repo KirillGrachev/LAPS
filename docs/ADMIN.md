@@ -47,9 +47,12 @@ reachable controller explicitly.
 
 ### Least-privilege layout
 
-![Least-privilege layout: GG-LAPS-Support reads LAPS attributes and resets expiration on the managed OUs, and holds KDS read/decrypt on the domain root key](images/admin-permissions.png)
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="images/admin-permissions-dark.png">
+  <img alt="Least-privilege layout: GG-LAPS-Support reads LAPS attributes and resets expiration on the managed OUs, and holds KDS read/decrypt on the domain root key" src="images/admin-permissions.png">
+</picture>
 
-Source: [diagrams/admin-permissions.mmd](diagrams/admin-permissions.mmd) (SVG: [images/admin-permissions.svg](images/admin-permissions.svg)).
+Source: [diagrams/admin-permissions.mmd](diagrams/admin-permissions.mmd) (SVG: [images/admin-permissions.svg](images/admin-permissions.svg), dark: [images/admin-permissions-dark.svg](images/admin-permissions-dark.svg)).
 
 Do not add the group to Domain Admins, and do not grant rights on the domain
 root. Keep the sign-in account separate from the engineer's day-to-day account.

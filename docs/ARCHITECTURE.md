@@ -11,9 +11,12 @@ in [ADMIN](ADMIN.md), [BUILD](BUILD.md) and [TROUBLESHOOTING](TROUBLESHOOTING.md
 
 ## Process model
 
-![Process model: React UI in WebView2 sends typed IPC commands to the Rust backend, which talks to a domain controller over LDAP and to lapsutil.dll over Win32](images/architecture.png)
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="images/architecture-dark.png">
+  <img alt="Process model: React UI in WebView2 sends typed IPC commands to the Rust backend, which talks to a domain controller over LDAP and to lapsutil.dll over Win32" src="images/architecture.png">
+</picture>
 
-Source: [diagrams/architecture.mmd](diagrams/architecture.mmd) (SVG: [images/architecture.svg](images/architecture.svg)).
+Source: [diagrams/architecture.mmd](diagrams/architecture.mmd) (SVG: [images/architecture.svg](images/architecture.svg), dark: [images/architecture-dark.svg](images/architecture-dark.svg)).
 
 One process, no sidecars and no local HTTP service. The only network protocol
 is LDAP; OS integration is Win32 (LDAP TLS through `ldap3`, DPAPI-NG through

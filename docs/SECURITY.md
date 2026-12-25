@@ -147,3 +147,26 @@ Out of scope:
   Windows builds and code running inside the user session are not covered.
 - A live-domain penetration test and an independent review have not been
   performed for this rewrite.
+
+## Dependency audit exclusions
+
+CI runs `cargo audit` (RustSec) and OSV Scanner against `package-lock.json` and
+`src-tauri/Cargo.lock`; both fail the build on any finding except the documented
+exclusions below. Exclusions are limited to advisories for crates that are
+present in the lockfile but are not compiled into the Windows binary, and are
+pruned as soon as the crate leaves the dependency graph.
+
+- RUSTSEC-2026-0370 (`zvariant`), RUSTSEC-2026-0371 (`zbus_names`),
+  RUSTSEC-2026-0372 (`zvariant_derive`): unmaintained with no fixed release;
+  OSV reports every version affected. The crates are reached only through
+  `zbus` 5.19.0, which `tauri-plugin-single-instance` and `tauri-plugin-opener`
+  pull in behind `cfg(target_os = "linux")`; `cargo tree -i zbus` on a Windows
+  host prints nothing, so they are absent from the Windows dependency graph.
+  `tauri-plugin-single-instance` 2.5.5 is already the latest stable release.
+- RUSTSEC-2024-0429 (`glib`): unsound, Linux/GTK only; not part of the Windows
+  build.
+
+These are recorded in `src-tauri/.cargo/audit.toml` (cargo-audit) and in
+`osv-scanner.toml` (OSV Scanner, applied by `.github/workflows/osv-scanner.yml`
+via `--config`). Real vulnerabilities are not excluded: they are fixed by
+dependency updates.
