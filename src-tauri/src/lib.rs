@@ -58,9 +58,10 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .setup(|app| {
             // Data and 2.x migration come first: the file log creates the
-            // `%APPDATA%\KMAruda LAPS\logs` directory, and doing it earlier
-            // would make `resolve_config_dir` treat the new directory as
-            // existing and skip migrating settings from the previous version.
+            // `<data root>\logs` directory (the test override redirects it
+            // inside the isolated directory), and doing it earlier would make
+            // `resolve_config_dir` treat the new directory as existing and
+            // skip migrating settings from the previous version.
             let state = AppState::init(app.handle())?;
             app.manage(state);
 
@@ -164,11 +165,14 @@ fn init_tracing() {
     let filter =
         EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new(default_filter));
 
-    let log_dir = std::env::var_os("APPDATA")
+    let appdata = std::env::var_os("APPDATA")
         .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("."))
-        .join("KMAruda LAPS")
-        .join("logs");
+        .unwrap_or_else(|| PathBuf::from("."));
+    // A debug run with the test override must keep `app.log` inside the
+    // isolated data directory; release builds ignore the override entirely.
+    let override_dir = state::test_data_dir_override().ok().flatten();
+    let log_dir =
+        state::resolve_tracing_log_dir(&appdata, override_dir.as_deref(), cfg!(debug_assertions));
     let _ = std::fs::create_dir_all(&log_dir);
     let appender = tracing_appender::rolling::daily(&log_dir, "app.log");
     let (file_writer, guard) = tracing_appender::non_blocking(appender);

@@ -160,6 +160,86 @@ const DATA_DIR_NAME: &str = "KMAruda LAPS";
 /// Legacy identifier directory: builds 2.0-2.2 wrote there.
 const LEGACY_DATA_DIR_NAME: &str = "com.kmaruda.laps";
 
+/// Test-only override of the data directory: the debug build reads
+/// `KMARUDA_LAPS_TEST_DATA_DIR` and uses it as the app data root instead of
+/// `%APPDATA%\KMAruda LAPS`. Release builds ignore the variable completely -
+/// it is not even read, so a shipped app always keeps the standard location.
+/// The helpers below exist only in debug/test builds so a release build has
+/// no dead code and never touches the variable. The env name itself is only
+/// needed where the variable is actually read (debug builds), so it stays out
+/// of release test builds too.
+#[cfg(debug_assertions)]
+const TEST_DATA_DIR_ENV: &str = "KMARUDA_LAPS_TEST_DATA_DIR";
+
+/// Validates the override value: it must be a non-empty absolute path, so a
+/// misconfiguration fails loudly instead of silently writing data elsewhere.
+#[cfg(any(test, debug_assertions))]
+fn parse_test_data_dir(raw: &str) -> Result<PathBuf, AppError> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(AppError::Config(
+            "KMARUDA_LAPS_TEST_DATA_DIR не может быть пустым - укажите абсолютный путь к папке данных".to_string(),
+        ));
+    }
+    let path = PathBuf::from(trimmed);
+    if !path.is_absolute() {
+        return Err(AppError::Config(format!(
+            "KMARUDA_LAPS_TEST_DATA_DIR должен быть абсолютным путём, получено: {trimmed}"
+        )));
+    }
+    Ok(path)
+}
+
+/// Resolves the override for the build type: in release the value is ignored
+/// without validation; in debug an invalid value is an error. `debug_build`
+/// is a parameter so the release behaviour is unit-testable on any build.
+#[cfg(any(test, debug_assertions))]
+fn resolve_test_data_dir(
+    raw: Option<String>,
+    debug_build: bool,
+) -> Result<Option<PathBuf>, AppError> {
+    if !debug_build {
+        return Ok(None);
+    }
+    match raw {
+        None => Ok(None),
+        Some(value) => parse_test_data_dir(&value).map(Some),
+    }
+}
+
+/// Reads the override from the environment. In release builds the variable is
+/// never touched, so a stray env var cannot redirect a shipped app.
+#[cfg(debug_assertions)]
+pub(crate) fn test_data_dir_override() -> Result<Option<PathBuf>, AppError> {
+    // `debug_build = true` is correct: the release wrapper below never calls
+    // this function.
+    resolve_test_data_dir(std::env::var(TEST_DATA_DIR_ENV).ok(), true)
+}
+
+#[cfg(not(debug_assertions))]
+pub(crate) fn test_data_dir_override() -> Result<Option<PathBuf>, AppError> {
+    Ok(None)
+}
+
+/// Tracing log directory: `<data root>/logs`, same root rules as
+/// `resolve_config_dir`. In debug builds the test override redirects the log
+/// directory as well, so `app.log` lands inside the isolated data directory
+/// and a test run writes nothing to `%APPDATA%`; release builds always use
+/// `%APPDATA%\KMAruda LAPS\logs` and never read the variable. `debug_build`
+/// is a parameter so both behaviours are unit-testable on any build.
+pub(crate) fn resolve_tracing_log_dir(
+    appdata: &Path,
+    override_dir: Option<&Path>,
+    debug_build: bool,
+) -> PathBuf {
+    if debug_build {
+        if let Some(dir) = override_dir {
+            return dir.join("logs");
+        }
+    }
+    appdata.join(DATA_DIR_NAME).join("logs")
+}
+
 /// Data directory: `%APPDATA%\KMAruda LAPS` (on Windows), log lives in `logs`.
 ///
 /// `appDirectoriesOverride` in `tauri.conf.json` already points the Tauri API
@@ -168,6 +248,19 @@ const LEGACY_DATA_DIR_NAME: &str = "com.kmaruda.laps";
 /// `com.kmaruda.laps`. The legacy path is built explicitly, otherwise the
 /// 2.x migration would stop finding data from previous builds.
 fn resolve_config_dir(app: &AppHandle) -> Result<PathBuf, AppError> {
+    if let Some(dir) = test_data_dir_override()? {
+        tracing::warn!(
+            dir = %dir.display(),
+            "используется тестовая папка данных (KMARUDA_LAPS_TEST_DATA_DIR)"
+        );
+        fs::create_dir_all(&dir).map_err(|e| {
+            AppError::Config(format!(
+                "не удалось создать тестовую папку данных {}: {e}",
+                dir.display()
+            ))
+        })?;
+        return Ok(dir);
+    }
     let base = app.path().data_dir().map_err(|e| {
         AppError::Config(format!(
             "не удалось определить папку данных приложения: {e}"
@@ -408,5 +501,68 @@ mod tests {
         assert_eq!(fs::read(&source).expect("source"), b"new log");
 
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn test_data_dir_override_rejects_empty_values() {
+        for raw in ["", "   "] {
+            let error = parse_test_data_dir(raw).expect_err("empty value must fail");
+            assert!(error.to_string().contains("не может быть пустым"));
+        }
+    }
+
+    #[test]
+    fn test_data_dir_override_rejects_relative_paths() {
+        let error = parse_test_data_dir("relative/dir").expect_err("relative path must fail");
+        assert!(error.to_string().contains("абсолютным путём"));
+    }
+
+    #[test]
+    fn test_data_dir_override_accepts_absolute_path_with_padding() {
+        let absolute = std::env::temp_dir();
+        let padded = format!("  {}  ", absolute.display());
+        let resolved = parse_test_data_dir(&padded).expect("trimmed absolute path");
+        assert_eq!(resolved, absolute);
+    }
+
+    #[test]
+    fn release_build_ignores_test_data_dir_entirely() {
+        // debug_build = false emulates the release build: the value must be
+        // ignored without validation, even an invalid one.
+        let resolved =
+            resolve_test_data_dir(Some("relative".to_string()), false).expect("release ignores");
+        assert!(resolved.is_none());
+    }
+
+    #[test]
+    fn debug_build_resolves_valid_override_and_none_without_variable() {
+        let absolute = std::env::temp_dir();
+        let resolved = resolve_test_data_dir(Some(absolute.to_string_lossy().into_owned()), true)
+            .expect("valid override");
+        assert_eq!(resolved, Some(absolute));
+
+        let resolved = resolve_test_data_dir(None, true).expect("no override set");
+        assert!(resolved.is_none());
+    }
+
+    #[test]
+    fn tracing_log_dir_follows_override_in_debug() {
+        let appdata = Path::new("C:\\Users\\test\\AppData\\Roaming");
+        let override_dir = Path::new("D:\\isolated\\data");
+
+        let redirected = resolve_tracing_log_dir(appdata, Some(override_dir), true);
+        assert_eq!(redirected, override_dir.join("logs"));
+
+        let without_override = resolve_tracing_log_dir(appdata, None, true);
+        assert_eq!(without_override, appdata.join(DATA_DIR_NAME).join("logs"));
+    }
+
+    #[test]
+    fn tracing_log_dir_ignores_override_in_release() {
+        let appdata = Path::new("C:\\Users\\test\\AppData\\Roaming");
+        let override_dir = Path::new("D:\\isolated\\data");
+
+        let resolved = resolve_tracing_log_dir(appdata, Some(override_dir), false);
+        assert_eq!(resolved, appdata.join(DATA_DIR_NAME).join("logs"));
     }
 }
