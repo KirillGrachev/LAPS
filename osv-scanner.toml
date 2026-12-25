@@ -1,0 +1,21 @@
+# OSV Scanner exceptions for lockfiles that contain Linux-only crates which are
+# never compiled into the Windows product build.
+#
+# RUSTSEC-2026-0370/0371/0372: zvariant / zbus_names / zvariant_derive are
+# unmaintained with no fixed release (OSV marks every version as affected).
+# They reach Cargo.lock only through zbus 5.19.0, which tauri-plugin-single-instance
+# and tauri-plugin-opener gate behind cfg(target_os = "linux"); `cargo tree -i zbus`
+# and `-i zvariant` on the Windows host print nothing.
+# Full evidence: docs/SECURITY.md and src-tauri/.cargo/audit.toml.
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0370"
+reason = "zvariant 5.15.0: unmaintained, no fixed release; Linux-only D-Bus stack (zbus 5.19.0), not compiled into the Windows binary"
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0371"
+reason = "zbus_names 4.3.4: unmaintained, no fixed release; Linux-only D-Bus stack (zbus 5.19.0), not compiled into the Windows binary"
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0372"
+reason = "zvariant_derive 5.15.0: unmaintained, no fixed release; Linux-only D-Bus stack (zbus 5.19.0), not compiled into the Windows binary"
