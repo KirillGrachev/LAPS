@@ -139,7 +139,7 @@ export function LoginScreen({ onOpenSettings }: LoginScreenProps) {
                                     initial={{ height: 0, opacity: 0 }}
                                     animate={{ height: 'auto', opacity: 1 }}
                                     exit={{ height: 0, opacity: 0 }}
-                                    transition={{ duration: 0.18, ease: 'easeOut' }}
+                                    transition={{ duration: 0.2, ease: 'easeOut' }}
                                     className="overflow-hidden"
                                 >
                                     <span className="inline-flex items-center justify-center gap-1.5 text-ui-xs font-bold text-amber-500">

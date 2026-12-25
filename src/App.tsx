@@ -1,5 +1,6 @@
 import { useState, useEffect, lazy, Suspense } from 'react';
 import { Toaster } from 'sonner';
+import { MotionConfig } from 'motion/react';
 import { ThemeProvider, useTheme } from './context/ThemeContext';
 import { ConfigProvider } from './context/ConfigContext';
 import { SearchProvider } from './context/SearchContext';
@@ -172,7 +173,9 @@ export default function App() {
                     <ThemeProvider>
                         <SessionProvider>
                             <SearchProvider>
-                                <MainApp />
+                                <MotionConfig reducedMotion="user">
+                                    <MainApp />
+                                </MotionConfig>
                             </SearchProvider>
                         </SessionProvider>
                     </ThemeProvider>

@@ -54,7 +54,7 @@ export function Sidebar({ activeTab, setActiveTab, isMobileMenuOpen, closeMobile
             <div
                 className={`
           fixed lg:static top-[32px] bottom-0 left-0 lg:inset-y-0 w-[240px] bg-surface text-foreground flex flex-col shrink-0 z-50 border-r border-border
-          transition-transform duration-500 ease-in-out lg:translate-x-0 overflow-y-auto overflow-x-hidden scrollbar-hide
+          transition-transform duration-300 ease-out lg:translate-x-0 overflow-y-auto overflow-x-hidden scrollbar-hide
           ${isMobileMenuOpen ? 'translate-x-0' : '-translate-x-full'}
         `}
             >
@@ -143,7 +143,7 @@ export function Sidebar({ activeTab, setActiveTab, isMobileMenuOpen, closeMobile
                                             initial={{ opacity: 0 }}
                                             animate={{ opacity: 1 }}
                                             exit={{ opacity: 0 }}
-                                            transition={{ duration: 0.18 }}
+                                            transition={{ duration: 0.2 }}
                                             className="fixed inset-0 bg-black/60 backdrop-blur-sm z-[100]"
                                         />
                                     </Dialog.Overlay>
@@ -153,7 +153,7 @@ export function Sidebar({ activeTab, setActiveTab, isMobileMenuOpen, closeMobile
                                                 initial={{ opacity: 0 }}
                                                 animate={{ opacity: 1 }}
                                                 exit={{ opacity: 0 }}
-                                                transition={{ duration: 0.18, ease: 'easeOut' }}
+                                                transition={{ duration: 0.2, ease: 'easeOut' }}
                                                 className="w-full max-w-lg outline-none pointer-events-auto"
                                             >
                                                 <div className="bg-surface rounded-xl p-6 sm:p-8 shadow-2xl border border-border overflow-y-auto scrollbar-hide relative group max-h-[85vh] flex flex-col">
@@ -192,7 +192,7 @@ export function Sidebar({ activeTab, setActiveTab, isMobileMenuOpen, closeMobile
                         initial={{ opacity: 0 }}
                         animate={{ opacity: 1 }}
                         exit={{ opacity: 0 }}
-                        transition={{ duration: 0.18 }}
+                        transition={{ duration: 0.2 }}
                         onClick={closeMobileMenu}
                         className="lg:hidden fixed inset-0 bg-black/50 z-40 backdrop-blur-sm"
                     />

@@ -4,6 +4,21 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- `prefers-reduced-motion` support: with the OS "reduce motion" setting on,
+  interface transitions become instant and motion/react animations skip
+  movement while keeping state changes visible.
+
+### Changed
+
+- Unified transition timing across the interface: shared motion tokens
+  (`--motion-fast/base/slow/ease`) replace ad-hoc CSS durations; the sidebar
+  drawer animates at 300 ms ease-out, dialog overlays and tab switching at
+  200 ms; the toast close button no longer transitions all properties.
+
 ## [2.3.1] - 2026-12-01
 
 ### Changed

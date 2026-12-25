@@ -14,7 +14,7 @@ export function TabWrapper({ children, id, className = '' }: TabWrapperProps) {
             key={id}
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
-            transition={{ duration: 0.22, ease: 'easeOut' }}
+            transition={{ duration: 0.2, ease: 'easeOut' }}
             className={`bg-background overflow-hidden flex flex-col ${className}`}
         >
             {children}

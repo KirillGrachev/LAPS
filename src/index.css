@@ -175,6 +175,11 @@ select {
     --input: #e2e8f0;
     --ring: rgba(148, 163, 184, 0.4);
     --destructive: #ef4444;
+    /* Single source of truth for raw CSS transition timing. */
+    --motion-fast: 150ms;
+    --motion-base: 200ms;
+    --motion-slow: 300ms;
+    --motion-ease: ease-out;
 }
 
 /* Smooth theme change — only during switching. */
@@ -243,7 +248,9 @@ body {
     width: 28px !important;
     height: 28px !important;
     border-radius: 10px !important;
-    transition: all 0.2s ease !important;
+    transition-property: opacity, background-color, color, transform !important;
+    transition-duration: var(--motion-base) !important;
+    transition-timing-function: var(--motion-ease) !important;
     cursor: pointer !important;
     z-index: 100 !important;
     box-shadow: none !important;
@@ -302,7 +309,7 @@ input[type='checkbox'].minimal {
     border-radius: 5px;
     background: var(--input);
     cursor: pointer;
-    transition: background-color 0.15s ease;
+    transition: background-color var(--motion-fast) var(--motion-ease);
     position: relative;
     flex-shrink: 0;
     outline: none;
@@ -371,4 +378,21 @@ html.dark {
     background: rgba(148, 163, 184, 0.6);
     border: 2px solid transparent;
     background-clip: content-box;
+}
+
+/* OS "reduce motion" preference: state changes stay instant, movement is dropped.
+   The theme crossfade rule needs an explicit override: its selector is more specific than *. */
+@media (prefers-reduced-motion: reduce) {
+    *,
+    *::before,
+    *::after {
+        animation-duration: 0.01ms !important;
+        animation-iteration-count: 1 !important;
+        transition-duration: 0.01ms !important;
+        transition-delay: 0ms !important;
+        scroll-behavior: auto !important;
+    }
+    .theme-transitioning * {
+        transition-duration: 0.01ms !important;
+    }
 }
