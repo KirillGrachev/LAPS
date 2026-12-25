@@ -1,54 +1,55 @@
-//! Нативная дешифровка `msLAPS-EncryptedPassword` (Windows LAPS).
+//! Native decryption of `msLAPS-EncryptedPassword` (Windows LAPS).
 //!
-//! Windows LAPS хранит пароль как DPAPI-NG-блок (CNG group protection):
-//! CMS `EnvelopedData`, контентный ключ которого обёрнут под KEK,
-//! выведенный из **KDS root key** домена. Блок не содержит ключа - только
-//! идентификатор ключа; разрешённый субъект получает нужный узел
-//! L0/L1/L2-дерева у контроллера домена по MS-GKDI и выводит KEK вниз.
+//! Windows LAPS stores the password as a DPAPI-NG blob (CNG group protection):
+//! a CMS `EnvelopedData` whose content key is wrapped under a KEK derived
+//! from the domain's **KDS root key**. The blob contains no key - only a key
+//! identifier; an authorized subject fetches the needed L0/L1/L2-tree node
+//! from the domain controller via MS-GKDI and derives the KEK downward.
 //!
-//! Дешифровка идёт **тем же системным API, что и у штатного модуля Windows LAPS**:
-//! `lapsutil.dll!DecryptNormalMode`. Это принципиально:
-//! * `DecryptNormalMode` понимает формат конверта Windows LAPS и сам
-//!   выполняет MS-GKDI-запрос, не требуя от нас ASN.1/RPC;
-//! * для входа явной учётной записью `LogonWithCredentials` создаёт
-//!   Windows-токен этой учётной записи, и KDS-дешифровка выполняется
-//!   **от её имени**, а не от имени процесса. Старая PowerShell-версия
-//!   работала именно так (запускала дочерний процесс под введённой
-//!   учёткой), поэтому и показывала пароль.
+//! Decryption goes through **the same system API as the official Windows LAPS
+//! module**: `lapsutil.dll!DecryptNormalMode`. This is deliberate:
+//! * `DecryptNormalMode` understands the Windows LAPS envelope format and
+//!   performs the MS-GKDI request itself, so we need no ASN.1/RPC of our own;
+//! * for an explicit account, `LogonWithCredentials` creates a Windows token
+//!   for that account, and KDS decryption runs **under that identity**, not
+//!   under the process identity. The old PowerShell version worked exactly
+//!   this way (it spawned a child process under the entered account), which
+//!   is why it could show the password.
 //!
-//! Если `lapsutil.dll` недоступен (очень старая Windows без Windows LAPS),
-//! остаётся запасной путь `NCryptUnprotectSecret` - но только для
-//! SSO-сессии, где процесс и так работает под нужной учётной записью.
-//! Для явной учётной записи fallback намеренно запрещён: иначе пароль
-//! мог бы быть расшифрован под другим субъектом, чем выбрал оператор.
+//! If `lapsutil.dll` is unavailable (very old Windows without Windows LAPS),
+//! the `NCryptUnprotectSecret` fallback remains - but only for an SSO session,
+//! where the process already runs under the needed account. The fallback is
+//! deliberately forbidden for an explicit account: otherwise the password
+//! could be decrypted under a different subject than the one the operator
+//! chose.
 
-/// Учётная запись, под которой нужно выполнить KDS-дешифровку.
+/// Account under which KDS decryption must be performed.
 ///
-/// Отличается от учётных данных LDAP-bind: bind может идти под сервисной
-/// учёткой, а KDS проверяет именно Windows-идентичность. Поэтому токен
-/// создаётся отдельно через `LogonWithCredentials`.
+/// This differs from the LDAP-bind credentials: bind may run under a service
+/// account, while KDS checks the Windows identity itself. Therefore the token
+/// is created separately via `LogonWithCredentials`.
 ///
-/// Владение строками нужно, чтобы вынести блокирующий вызов `lapsutil`
-/// в `spawn_blocking`: пароль копируется в `Zeroizing` и затирается при
-/// уничтожении структуры.
+/// The owned strings are needed so the blocking `lapsutil` call can be moved
+/// into `spawn_blocking`: the password is copied into `Zeroizing` and wiped
+/// when the struct is dropped.
 ///
-/// На не-Windows сборке структура только создаётся (для валидации сессии),
-/// но не читается: дешифровка там недоступна.
+/// On non-Windows builds the struct is only created (for session validation)
+/// but never read: decryption is unavailable there.
 #[cfg_attr(not(windows), allow(dead_code))]
 pub struct DecryptIdentity {
-    /// NetBIOS-домен (`COMPANY`). `None` - UPN/локальная учётная запись;
-    /// для короткого имени домен подставляется из `USERDOMAIN`, если
-    /// приложение запущено под доменной учёткой.
+    /// NetBIOS domain (`COMPANY`). `None` - UPN/local account; for a short
+    /// name the domain is substituted from `USERDOMAIN` if the app runs
+    /// under a domain account.
     pub domain: Option<String>,
-    /// `user` или `user@company.ru`.
+    /// `user` or `user@company.ru`.
     pub user: String,
-    /// Копия пароля сессии, затираемая при drop.
+    /// Session password copy, wiped on drop.
     pub password: zeroize::Zeroizing<String>,
 }
 
 impl DecryptIdentity {
-    /// Подпись для диагностики: `COMPANY\user` или `user@company.ru`.
-    /// Пароль сюда не попадает.
+    /// Diagnostic label: `COMPANY\user` or `user@company.ru`.
+    /// The password never appears here.
     pub fn label(&self) -> String {
         match &self.domain {
             Some(domain) => format!("{domain}\\{}", self.user),
@@ -57,15 +58,15 @@ impl DecryptIdentity {
     }
 }
 
-/// Расшифровывает DPAPI-NG-блок и разбирает JSON-пароль Windows LAPS.
+/// Decrypts the DPAPI-NG blob and parses the Windows LAPS JSON password.
 ///
-/// `identity = None` - SSO/текущая учётная запись процесса.
-/// `identity = Some(...)` - явный вход: создаётся токен указанной учётной
-/// записи, и дешифровка выполняется под ним.
+/// `identity = None` - SSO/current process account.
+/// `identity = Some(...)` - explicit logon: a token for the given account
+/// is created, and decryption runs under it.
 ///
-/// Ошибка возвращается короткой технической строкой без секретов:
-/// код Win32/HRESULT и понятная причина. UI показывает её как диагностику,
-/// а не как отказ операции: карточка компьютера остаётся доступной.
+/// The error is returned as a short technical string without secrets:
+/// a Win32/HRESULT code and a plain reason. The UI shows it as diagnostics,
+/// not as an operation failure: the computer card stays accessible.
 #[cfg(windows)]
 pub fn decrypt_windows_laps_password(
     candidates: &[&[u8]],
@@ -75,11 +76,11 @@ pub fn decrypt_windows_laps_password(
         Ok(laps) => {
             let mut errors = Vec::new();
             if let Some(identity) = identity {
-                // Сначала сетевой токен `LogonWithCredentials`: его достаточно
-                // для KDS в обычном случае. Только если он не подошёл,
-                // создаём полноценный primary-токен `LogonUser(INTERACTIVE)`:
-                // у network-only токена иногда нет групп, которые проверяет KDS.
-                // Так на успешный поиск приходится один logon, а не два.
+                // Try the network token from `LogonWithCredentials` first: it
+                // suffices for KDS in the common case. Only if it fails, create
+                // a full primary token via `LogonUser(INTERACTIVE)`:
+                // network-only tokens sometimes lack the groups KDS checks.
+                // This keeps successful lookups to one logon instead of two.
                 match laps.logon(identity) {
                     Ok(token) => {
                         if let Some(plain) = try_lapsutil_candidates(
@@ -115,13 +116,14 @@ pub fn decrypt_windows_laps_password(
                 "integrated-current-user",
                 &mut errors,
             ) {
-                // SSO: учётка входа и есть текущая Windows-учётка.
+                // SSO: the logon account is the current Windows account.
                 return Ok(plain);
             }
 
-            // NCrypt не умеет явный Windows-токен - только SSO/текущий
-            // процесс. Для явного входа этот путь запрещён: иначе пароль
-            // расшифровался бы под системной учёткой, а не под учёткой входа.
+            // NCrypt cannot use an explicit Windows token - only SSO/current
+            // process. This path is forbidden for explicit logon: otherwise
+            // the password would be decrypted under the system account, not
+            // the logon account.
             if identity.is_none() {
                 for (index, blob) in candidates.iter().enumerate() {
                     match decrypt_with_ncrypt(blob) {
@@ -161,8 +163,8 @@ pub fn decrypt_windows_laps_password(
     }
 }
 
-/// Короткая причина для карточки: без полного списка попыток.
-/// Подробности остаются в tracing-логе, а не в UI.
+/// Short reason for the card: without the full list of attempts.
+/// Details stay in the tracing log, not in the UI.
 #[cfg_attr(not(windows), allow(dead_code))]
 fn summarize_decrypt_errors(errors: &[String]) -> String {
     tracing::warn!(
@@ -203,10 +205,10 @@ fn summarize_decrypt_errors(errors: &[String]) -> String {
     )
 }
 
-/// Перебирает кандидатов и оба режима `DecryptNormalMode`
-/// (`flags=0` - обычный, `0x20000000` - local KDS), собирая **все** ошибки.
-/// Иначе диагностика показывала только последний (заведомо неверный)
-/// вариант и скрывала ошибку правильного кандидата.
+/// Iterates candidates and both `DecryptNormalMode` modes
+/// (`flags=0` - normal, `0x20000000` - local KDS), collecting **all** errors.
+/// Otherwise diagnostics would show only the last (knowingly wrong)
+/// variant and hide the error of the correct candidate.
 #[cfg(windows)]
 fn try_lapsutil_candidates(
     laps: &LapsUtil,
@@ -239,9 +241,9 @@ fn try_lapsutil_candidates(
     None
 }
 
-/// На не-Windows дешифровка Windows LAPS недоступна: приложение целевым
-/// образом работает в доменной сети Windows. Карточка компьютера при
-/// этом остаётся доступной (пароль не показывается).
+/// On non-Windows, Windows LAPS decryption is unavailable: the app is
+/// deliberately designed for Windows domain networks. The computer card
+/// stays accessible (password is not shown).
 #[cfg(not(windows))]
 pub fn decrypt_windows_laps_password(
     _candidates: &[&[u8]],
@@ -249,8 +251,6 @@ pub fn decrypt_windows_laps_password(
 ) -> Result<super::parse::WindowsPlainPassword, String> {
     Err("дешифровка Windows LAPS доступна только в Windows-сборке".to_string())
 }
-
-// ── Windows LAPS native API ──────────────────────────────────────────────────
 
 #[cfg(windows)]
 mod win {
@@ -272,15 +272,15 @@ mod win {
 
     use super::DecryptIdentity;
 
-    /// `DecryptNormalMode` из lapsutil.dll: (token, blob, len, flags, out, out_len).
+    /// `DecryptNormalMode` from lapsutil.dll: (token, blob, len, flags, out, out_len).
     type DecryptNormalModeFn =
         unsafe extern "system" fn(HANDLE, *const u8, u32, u32, *mut *mut u8, *mut u32) -> u32;
 
-    /// `LogonWithCredentials` из lapsutil.dll: (domain, user, password, out_token).
+    /// `LogonWithCredentials` from lapsutil.dll: (domain, user, password, out_token).
     type LogonWithCredentialsFn =
         unsafe extern "system" fn(PCWSTR, PCWSTR, PCWSTR, *mut HANDLE) -> u32;
 
-    /// Токен учётной записи; закрывается при выходе из области видимости.
+    /// Account token; closed when it goes out of scope.
     pub(super) struct Token(pub(super) HANDLE);
 
     impl Drop for Token {
@@ -293,7 +293,7 @@ mod win {
         }
     }
 
-    /// Загруженный `lapsutil.dll` с нужными экспортами.
+    /// Loaded `lapsutil.dll` with the required exports.
     pub(super) struct LapsUtil {
         module: HMODULE,
         decrypt: DecryptNormalModeFn,
@@ -311,12 +311,12 @@ mod win {
     }
 
     impl LapsUtil {
-        /// Загружает системный модуль Windows LAPS.
+        /// Loads the system Windows LAPS module.
         ///
-        /// Путь фиксирован: `%SystemRoot%\System32\WindowsPowerShell\v1.0\
-        /// Modules\LAPS\lapsutil.dll`. DLL подписан Microsoft и лежит в
-        /// защищённой системной папке; поиск по имени не используем, чтобы
-        /// исключить подмену через рабочую папку.
+        /// The path is fixed: `%SystemRoot%\System32\WindowsPowerShell\v1.0\
+        /// Modules\LAPS\lapsutil.dll`. The DLL is signed by Microsoft and sits
+        /// in a protected system folder; we do not search by name so a working-
+        /// directory substitution cannot be used.
         pub(super) fn load() -> Result<Self, String> {
             let path = lapsutil_path();
             if !path.is_file() {
@@ -352,10 +352,10 @@ mod win {
             })
         }
 
-        /// Создаёт Windows-токен явной учётной записи.
+        /// Creates a Windows token for the explicit account.
         ///
-        /// Пароль передаётся в UTF-16-буфере и затирается сразу после
-        /// вызова. Токен закрывается `Token::drop`.
+        /// The password is passed in a UTF-16 buffer and wiped right after
+        /// the call. The token is closed by `Token::drop`.
         pub(super) fn logon(&self, identity: &DecryptIdentity) -> Result<Token, String> {
             let user = wide(&identity.user);
             let domain = identity.domain.as_deref().map(wide);
@@ -376,7 +376,7 @@ mod win {
             password.zeroize();
 
             if code != 0 {
-                // Нативный вызов мог успеть вернуть handle даже с ошибкой.
+                // The native call may have managed to return a handle even on error.
                 if !token.is_invalid() {
                     unsafe {
                         let _ = CloseHandle(token);
@@ -390,13 +390,13 @@ mod win {
             Ok(Token(token))
         }
 
-        /// Второй способ получить токен: полноценный интерактивный logon.
+        /// Second way to get a token: a full interactive logon.
         ///
-        /// `LogonWithCredentials` может выдать network-only токен без полного
-        /// набора групп; для KDS ACL это иногда даёт 0x8009002C даже при
-        /// наличии прав в AD. `LogonUserW(INTERACTIVE)` даёт primary-токен
-        /// с группами; если политика запрещает локальный вход сервисной
-        /// учётке, ошибка просто попадёт в диагностику.
+        /// `LogonWithCredentials` may hand out a network-only token without
+        /// the full group set; for KDS ACLs this sometimes yields 0x8009002C
+        /// even when AD rights exist. `LogonUserW(INTERACTIVE)` gives a
+        /// primary token with groups; if policy forbids local logon for the
+        /// service account, the error simply lands in diagnostics.
         pub(super) fn logon_interactive(
             &self,
             identity: &DecryptIdentity,
@@ -438,10 +438,10 @@ mod win {
             Ok(Token(token))
         }
 
-        /// Расшифровывает внутренний DPAPI-NG-блок.
+        /// Decrypts the inner DPAPI-NG blob.
         ///
-        /// `flags = 0`: обычный режим (не recovery, не local KDS). Вывод -
-        /// UTF-16LE JSON; буфер принадлежит нам и освобождается `LocalFree`.
+        /// `flags = 0`: normal mode (not recovery, not local KDS). Output is
+        /// UTF-16LE JSON; the buffer is owned by us and freed with `LocalFree`.
         pub(super) fn decrypt(
             &self,
             token: Option<&Token>,
@@ -474,7 +474,7 @@ mod win {
                 return Err("DecryptNormalMode вернул пустой результат".to_string());
             }
 
-            // SAFETY: при успехе API выделил out ровно на out_len байт.
+            // SAFETY: on success the API allocated exactly out_len bytes for out.
             let plaintext = unsafe { std::slice::from_raw_parts_mut(out, out_len as usize) };
             let parsed = super::super::parse::parse_windows_plain_payload(plaintext);
             plaintext.zeroize();
@@ -488,8 +488,8 @@ mod win {
         let Some(proc) = (unsafe { GetProcAddress(module, name) }) else {
             return Err(format!("экспорт {:?} не найден", name));
         };
-        // SAFETY: адрес получен из GetProcAddress и приводится к сигнатуре,
-        // объявленной в lapsutil.dll (совпадает с P/Invoke из lapspsh.dll).
+        // SAFETY: the address comes from GetProcAddress and is cast to the
+        // signature declared in lapsutil.dll (matches lapspsh.dll's P/Invoke).
         Ok(unsafe { std::mem::transmute_copy(&proc) })
     }
 
@@ -498,8 +498,8 @@ mod win {
     }
 
     fn lapsutil_path() -> PathBuf {
-        // Берём каталог Windows у самой ОС, а не из переменной окружения:
-        // подменённый SystemRoot не должен влиять на путь загрузки DLL.
+        // Take the Windows directory from the OS, not from an environment
+        // variable: a spoofed SystemRoot must not affect the DLL load path.
         let root = windows_directory();
         root.join("System32")
             .join("WindowsPowerShell")
@@ -511,8 +511,8 @@ mod win {
 
     fn windows_directory() -> PathBuf {
         let mut buffer = [0u16; 260];
-        // SAFETY: буфер фиксированного размера; API пишет NUL-terminated
-        // строку и возвращает длину без NUL.
+        // SAFETY: fixed-size buffer; the API writes a NUL-terminated string
+        // and returns the length without the NUL.
         let length = unsafe { GetWindowsDirectoryW(Some(&mut buffer)) } as usize;
         if length == 0 || length >= buffer.len() {
             return PathBuf::from(r"C:\Windows");
@@ -528,16 +528,16 @@ mod win {
         }
     }
 
-    /// Win32-код `LogonWithCredentials` -> понятная причина.
+    /// `LogonWithCredentials` Win32 code -> plain reason.
     fn win32_error(code: u32) -> String {
         let text = std::io::Error::from_raw_os_error(code as i32).to_string();
         format!("0x{code:08X} ({text})")
     }
 
-    /// Код `DecryptNormalMode` -> понятная причина.
+    /// `DecryptNormalMode` code -> plain reason.
     ///
-    /// 0x8009002C - NTE_NOT_FOUND/«нет доступа к ключу»: именно этот код
-    /// cmdlet трактует как Unauthorized (учётка не имеет права KDS).
+    /// 0x8009002C - NTE_NOT_FOUND/"no access to the key": this is exactly the
+    /// code the cmdlet treats as Unauthorized (the account lacks KDS rights).
     fn laps_error(code: u32) -> String {
         let hint = match code {
             0x8009_002C => "учётная запись не авторизована на дешифровку LAPS (KDS)",
@@ -552,11 +552,9 @@ mod win {
 #[cfg(windows)]
 use win::{LapsUtil, Token};
 
-// ── Запасной путь: NCryptUnprotectSecret ─────────────────────────────────────
-
-/// Прямой вызов DPAPI-NG через CNG. Оставлен для очень старых сборок,
-/// где `lapsutil.dll` отсутствует, и для SSO. В отличие от LAPS API,
-/// не умеет работать под отдельным токеном - только под процессом.
+/// Direct DPAPI-NG call via CNG. Kept for very old builds where
+/// `lapsutil.dll` is missing, and for SSO. Unlike the LAPS API, it cannot
+/// work under a separate token - only under the current process.
 #[cfg(windows)]
 fn decrypt_with_ncrypt(blob: &[u8]) -> Result<super::parse::WindowsPlainPassword, String> {
     use windows::Win32::Security::Cryptography::{
@@ -635,9 +633,9 @@ mod diagnostic_tests {
 
 #[cfg(all(windows, test))]
 mod tests {
-    /// Проверяет, что на машине с Windows LAPS загружается lapsutil.dll
-    /// и находятся оба экспорта. Если модуля нет (старая Windows), тест
-    /// не падает: приложение тогда использует NCrypt-fallback для SSO.
+    /// Checks that on a machine with Windows LAPS, lapsutil.dll loads and
+    /// both exports are found. If the module is missing (old Windows), the
+    /// test does not fail: the app then uses the NCrypt-fallback for SSO.
     #[test]
     fn loads_lapsutil_exports_when_installed() {
         match super::win::LapsUtil::load() {

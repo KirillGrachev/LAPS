@@ -1,5 +1,5 @@
-//! Тонкая точка входа: вся композиция - в библиотеке `app_lib` (lib.rs).
-//! `windows_subsystem = "windows"` прячет консоль в релизной сборке.
+//! Thin entry point: all composition lives in the `app_lib` library (lib.rs).
+//! `windows_subsystem = "windows"` hides the console in release builds.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 fn main() {

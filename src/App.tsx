@@ -49,9 +49,9 @@ function MainContent() {
 }
 
 /**
- * Корневой контент: до входа показывается экран аутентификации
- * (или настройки подключения до входа), после входа - основной интерфейс.
- * После успешного входа пред-авторизационный режим настроек сбрасывается.
+ * Root content: before login the authentication screen is shown
+ * (or connection settings before login), after login the main interface.
+ * After a successful login the pre-auth settings mode is reset.
  */
 function AppContent() {
     const { session, checking } = useSession();
@@ -123,10 +123,10 @@ function MainApp() {
 }
 
 /**
- * Обёртка приложения: отключение браузерных поведений webview (продукт,
- * а не сайт: Ctrl+R/F5/зум, перетаскивание, контекстное меню, автопрокрутка
- * средней кнопкой мыши) и показ окна после гидрации (окно стартует невидимым;
- * на бэкенде есть страховочный таймер на случай сбоя JS).
+ * App wrapper: disables webview browser behaviors (it is a product,
+ * not a website: Ctrl+R/F5/zoom, dragging, context menu, middle-click autoscroll)
+ * and shows the window after hydration (the window starts hidden;
+ * the backend has a fallback timer in case JS fails).
  */
 export default function App() {
     useEffect(() => {

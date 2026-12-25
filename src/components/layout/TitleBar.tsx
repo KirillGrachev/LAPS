@@ -7,16 +7,15 @@ interface TitleBarProps {
     title: string;
     isMobileMenuOpen: boolean;
     toggleMobileMenu: () => void;
-    /** Скрыть гамбургер там, где меню нет (экран входа/настройки до входа). */
+    /** Hide hamburger where there is no menu (login screen / pre-login settings). */
     showMenu?: boolean;
 }
 
 /**
- * Заголовок окна: drag-регион, название раздела, мобильное меню
- * и кнопки управления окном.
+ * Window title bar: drag region, section title, mobile menu and window controls.
  *
- * Drag-регион висит только на области заголовка, а не на всей строке:
- * иначе кнопки меню и управления окном могут не получать клики.
+ * Drag region is attached only to the title area, not the whole row:
+ * otherwise the menu and window control buttons may not receive clicks.
  */
 export function TitleBar({ title, isMobileMenuOpen, toggleMobileMenu, showMenu = true }: TitleBarProps) {
     const { t } = useTranslation();

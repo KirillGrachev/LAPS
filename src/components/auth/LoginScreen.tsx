@@ -18,14 +18,12 @@ interface LoginScreenProps {
 }
 
 /**
- * Экран входа: минимализм старой школы - логин, пароль, «Войти».
- *
- * Безопасность: аутентификация при каждом запуске (настоящий LDAP-bind),
- * поля без подсказок и автозаполнения, учётные данные не сохраняются.
- * SSO под сессией Windows - опциональная маленькая ссылка ниже формы
- * (только в Windows-сборке).
- * В тестовом режиме вход демонстрационный - выводится подсказка, чтобы
- * не принимать демо-сессию за настоящую.
+ * Login screen: authentication runs on every launch (real LDAP-bind);
+ * fields have no hints or autocomplete, credentials are never persisted.
+ * SSO under the Windows session is an optional small link below the form
+ * (Windows builds only).
+ * In test mode the login is demo-only, so a hint warns against mistaking
+ * the demo session for a real one.
  */
 export function LoginScreen({ onOpenSettings }: LoginScreenProps) {
     const { t } = useTranslation();

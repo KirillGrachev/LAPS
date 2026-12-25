@@ -7,9 +7,8 @@ import { useAppEnvironment } from '../../hooks/useAppEnvironment';
 import { system } from '../../lib/system';
 
 /**
- * Компактная карточка «О программе»: логотип, название, назначение,
- * версия и разработчик. Без панелей и технических деталей - содержимое
- * помещается в диалог без прокрутки.
+ * Compact "About" card: logo, app name, purpose, version and developer.
+ * No panels or technical details - content fits the dialog without scrolling.
  */
 export function AboutTab() {
     const [showConfirm, setShowConfirm] = useState(false);

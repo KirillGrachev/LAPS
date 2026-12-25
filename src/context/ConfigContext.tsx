@@ -19,9 +19,7 @@ const DEFAULT_CONFIG: AppConfig = {
 
 interface ConfigContextType {
     config: AppConfig;
-    /** Полное сохранение конфигурации (кнопка «Сохранить» в настройках). */
     saveConfig: (next: SaveConfigRequest, options?: { silent?: boolean }) => Promise<AppConfig | null>;
-    /** Перечитать конфигурацию с бэкенда. */
     refresh: () => Promise<void>;
     isLoaded: boolean;
 }
@@ -31,9 +29,9 @@ const ConfigContext = createContext<ConfigContextType | undefined>(undefined);
 export function ConfigProvider({ children }: { children: React.ReactNode }) {
     const [config, setConfig] = useState<AppConfig>(DEFAULT_CONFIG);
     const [isLoaded, setIsLoaded] = useState(false);
-    /** Очередь сохранений: не даём более старым ответам перезаписать новые. */
+    // Save queue: serialized chain so stale responses can't overwrite newer state.
     const saveChain = useRef<Promise<AppConfig | null>>(Promise.resolve(null));
-    /** Порядок refresh: устаревшие ответы (более ранние запросы) игнорируем. */
+    // Sequence counter: stale refresh responses (earlier requests) are ignored.
     const refreshSeq = useRef(0);
 
     const refresh = useCallback(async () => {

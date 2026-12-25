@@ -20,15 +20,15 @@ import { Button } from './Button';
 import { usePopoverPosition } from './usePopoverPosition';
 
 interface DateTimePickerProps {
-    /** Локальная строка `YYYY-MM-DDTHH:mm`. */
+    /** Local datetime string in `YYYY-MM-DDTHH:mm` format. */
     value: string;
     onChange: (value: string) => void;
     disabled?: boolean;
     ariaLabel?: string;
     className?: string;
-    /** Применить выбранные дату/время прямо из календаря. */
+    /** Apply the chosen date/time directly from the calendar. */
     onApply?: (value: string) => void;
-    /** Показывает «Обновление…» на кнопке применения. */
+    /** Shows an in-progress label on the apply button. */
     applying?: boolean;
 }
 
@@ -42,12 +42,10 @@ function toLocalValue(date: Date, hours: number, minutes: number): string {
 }
 
 /**
- * Кастомный выбор даты и времени в стиле приложения.
- *
- * Попап рендерится через portal с `position: fixed` и клампом по краям
- * окна (при нехватке места снизу - раскрывается вверх): календарь никогда
- * не выходит за пределы формы приложения и не растягивает скролл -
- * поведение нативного контрола, а не веб-страницы.
+ * The popover is rendered through a portal with `position: fixed` and is
+ * clamped to the window edges (opens upward when there is no room below):
+ * the calendar never leaves the app frame and never stretches the scroll -
+ * native-control behavior, not a web page.
  */
 export function DateTimePicker({
     value,

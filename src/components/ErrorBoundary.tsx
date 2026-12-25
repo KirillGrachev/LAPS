@@ -15,8 +15,8 @@ export class ErrorBoundary extends React.Component<Props, State> {
         hasError: false,
     };
 
-    // Сырые текст и стек ошибки не сохраняем: в них могут оказаться
-    // чувствительные данные (параметры LDAP, имена, фрагменты ответа).
+    // Raw error message and stack are deliberately not stored: they may
+    // contain sensitive data (LDAP parameters, names, response fragments).
     public static getDerivedStateFromError(): State {
         return { hasError: true };
     }

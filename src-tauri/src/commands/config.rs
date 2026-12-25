@@ -1,4 +1,4 @@
-//! Команды конфигурации и диагностики подключения.
+//! Configuration and connection diagnostics commands.
 
 use tauri::State;
 use tracing::info;
@@ -10,18 +10,18 @@ use crate::state::AppState;
 
 use super::{config_dir, run_blocking, write_audit, AdSession};
 
-/// Загрузка конфигурации. Учётных данных в конфигурации нет вовсе -
-/// вход выполняется при запуске и живёт только в памяти процесса.
+/// Load configuration. There are no credentials in the config at all -
+/// login happens at startup and lives only in process memory.
 #[tauri::command]
 pub async fn load_config(state: State<'_, AppState>) -> Result<AppConfig, AppError> {
     let config_dir = config_dir(&state).to_path_buf();
     run_blocking(move || ConfigStore::load(&config_dir)).await
 }
 
-/// Сохранение конфигурации (автосохранение из настроек). Возвращает
-/// итоговую конфигурацию, чтобы фронтенд синхронизировал нормализованные
-/// значения (trim, темы, флаги).
-/// Субъект аудита - живая сессия, а до входа - идентификатор будущей аутентификации.
+/// Save configuration (autosave from settings). Returns the final
+/// configuration so the frontend syncs normalized values (trim, themes, flags).
+/// Audit subject is the live session; before login it is the identifier of the
+/// future authentication.
 #[tauri::command]
 pub async fn save_config(
     state: State<'_, AppState>,
@@ -35,9 +35,9 @@ pub async fn save_config(
     };
     let saved = run_blocking(move || ConfigStore::save(&config_dir, config)).await?;
 
-    // Автосохранение может прийти дважды с тем же состоянием (например,
-    // переключатель + отложенный debounce). Не плодим одинаковые события.
-    // Включение/выключение тестового режима - значимое изменение, его пишем.
+    // Autosave can arrive twice with the same state (e.g. toggle + delayed
+    // debounce); don't emit duplicate events. Toggling test mode is a
+    // meaningful change, so we record it.
     if previous == saved {
         return Ok(saved);
     }
@@ -65,10 +65,10 @@ pub async fn save_config(
     Ok(saved)
 }
 
-/// Диагностика подключения: bind (сессия / SSO / анонимно), rootDSE,
-/// пробная выборка компьютеров. Доступна до входа - администратор может
-/// настроить подключение до первой аутентификации; режим помечается
-/// в результате (`authMode`).
+/// Connection diagnostics: bind (session / SSO / anonymous), rootDSE,
+/// a trial computer query. Available before login - the administrator can
+/// set up the connection before the first authentication; the mode is marked
+/// in the result (`authMode`).
 #[tauri::command]
 pub async fn test_ldap_connection(state: State<'_, AppState>) -> Result<ConnectionTest, AppError> {
     let session = AdSession::ungated(&state).await?;
@@ -101,7 +101,7 @@ pub async fn test_ldap_connection(state: State<'_, AppState>) -> Result<Connecti
     result
 }
 
-/// Однострочная выжимка сообщения для журнала.
+/// Single-line message excerpt for the log.
 fn truncate_for_log(message: &str) -> String {
     const MAX_LEN: usize = 200;
     let mut result = String::with_capacity(MAX_LEN + 1);
@@ -121,7 +121,7 @@ fn truncate_for_log(message: &str) -> String {
     result
 }
 
-/// Вычисляет тип транспорта по конфигурации LDAP.
+/// Computes the transport type from the LDAP configuration.
 fn transport_type(config: &AppConfig) -> &'static str {
     if config.ldap_url.starts_with("ldaps://") {
         "ldaps"

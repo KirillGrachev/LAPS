@@ -1,15 +1,15 @@
-//! Поиск объекта компьютера в каталоге и валидация пользовательского ввода.
+//! Directory lookup of a computer object and validation of user input.
 //!
-//! Поддерживаемые форматы запроса:
-//! * NetBIOS-имя: `WS01`, `kma-w0001` (до 15 символов) - ищется по
-//!   `sAMAccountName=WS01$` и `cn=WS01`;
-//! * FQDN: `ws01.company.ru` - ищется по `dNSHostName`;
-//! * IPv4/IPv6-адрес - сначала разрешается в имя обратным DNS-запросом
-//!   (Windows: `GetNameInfoW`), затем ищется как имя/FQDN.
+//! Supported query formats:
+//! * NetBIOS name: `WS01`, `kma-w0001` (up to 15 chars) - searched by
+//!   `sAMAccountName=WS01$` and `cn=WS01`;
+//! * FQDN: `ws01.company.ru` - searched by `dNSHostName`;
+//! * IPv4/IPv6 address - first resolved to a name via reverse DNS lookup
+//!   (Windows: `GetNameInfoW`), then searched as name/FQDN.
 //!
-//! Все значения перед подстановкой в фильтр экранируются
-//! ([`crate::services::ldap::escape_filter_value`]) и дополнительно
-//! проверяются на допустимый набор символов - защита от LDAP-инъекций.
+//! All values are escaped before substitution into the filter
+//! ([`crate::services::ldap::escape_filter_value`]) and additionally checked
+//! against an allowed character set - protection against LDAP injection.
 
 use std::net::IpAddr;
 
@@ -19,17 +19,17 @@ use tracing::debug;
 use crate::error::AppError;
 use crate::services::ldap::{escape_filter_value, search, DirectoryCredentials, NormalizedEntry};
 
-/// Разобранный и проверенный поисковый запрос.
+/// Parsed and validated search query.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ComputerQuery {
-    /// Короткое имя (NetBIOS): ищем по sAMAccountName/cn.
+    /// Short name (NetBIOS): search by sAMAccountName/cn.
     NetBios(String),
-    /// Полное доменное имя: ищем по dNSHostName.
+    /// Fully qualified domain name: search by dNSHostName.
     Fqdn(String),
 }
 
-/// Асинхронная версия для команд: обратный DNS (`GetNameInfoW`) - блокирующий
-/// вызов, поэтому уводим его в `spawn_blocking`, а не занимаем async-воркер.
+/// Async version for commands: reverse DNS (`GetNameInfoW`) is a blocking
+/// call, so it goes to `spawn_blocking` instead of occupying an async worker.
 pub async fn parse_query_async(raw: &str) -> Result<ComputerQuery, AppError> {
     let query = raw.trim();
     if let Ok(ip) = query.parse::<std::net::IpAddr>() {
@@ -42,8 +42,8 @@ pub async fn parse_query_async(raw: &str) -> Result<ComputerQuery, AppError> {
     parse_query(raw)
 }
 
-/// Классифицирует и валидирует пользовательский ввод.
-/// IP-адрес - в имя (обратный DNS), далее как обычный запрос.
+/// Classifies and validates user input. An IP address is turned into a name
+/// (reverse DNS) and then treated as a regular query.
 pub fn parse_query(raw: &str) -> Result<ComputerQuery, AppError> {
     let query = raw.trim();
     if query.is_empty() {
@@ -66,13 +66,12 @@ pub fn parse_query(raw: &str) -> Result<ComputerQuery, AppError> {
     classify_name(query)
 }
 
-/// Убирает хвостовую точку FQDN и возможный суффикс `$` (копипаст из ADUC).
+/// Trims the trailing FQDN dot and a possible `$` suffix (copy-paste from ADUC).
 ///
-/// FQDN: метки из букв/цифр/дефисов, разделённые точками.
-/// Четыре полностью числовых метки - вырожденный IPv4 (в т.ч.
-/// невалидный, вроде 10.0.0.256): как имя хоста не принимаем.
-/// NetBIOS-имя: A-Z, 0-9, дефис (AD также разрешает `_`, встречающийся
-/// в именах некоторых типов объектов), длина до 15.
+/// FQDN: labels of letters/digits/hyphens separated by dots. Four fully
+/// numeric labels are a degenerate IPv4 (including invalid ones like
+/// 10.0.0.256): rejected as a host name. NetBIOS name: A-Z, 0-9, hyphen
+/// (AD also allows `_`, found in names of some object types), up to 15 chars.
 fn classify_name(name: &str) -> Result<ComputerQuery, AppError> {
     let lower = name.to_ascii_lowercase();
     let lower = lower.trim_end_matches('.').trim_end_matches('$');
@@ -119,14 +118,14 @@ fn classify_name(name: &str) -> Result<ComputerQuery, AppError> {
     Ok(ComputerQuery::NetBios(lower.to_string()))
 }
 
-/// Строит LDAP-фильтр поиска компьютера по разобранный запрос.
+/// Builds an LDAP filter for a computer search from a parsed query.
 ///
-/// Фильтр всегда ограничен objectClass/objectCategory=computer: объекты
-/// пользователей или групп с похожими именами не должны попадать в выдачу
-/// (иначе злоумышленник с правом чтения LAPS мог бы пытаться читать чужие
-/// объекты, а инженер - видеть бессмысленные результаты).
-/// Дополнительно ищем по cn короткого имени: у части машин
-/// dNSHostName не заполнен, а имя в домене известно.
+/// The filter is always restricted to objectClass/objectCategory=computer:
+/// user or group objects with similar names must not appear in the results
+/// (otherwise an attacker with LAPS read rights could try to read foreign
+/// objects, and an engineer would see meaningless results). We additionally
+/// search by the short name's cn: some machines have no dNSHostName set,
+/// while their domain name is known.
 pub fn build_filter(query: &ComputerQuery) -> String {
     match query {
         ComputerQuery::NetBios(name) => {
@@ -145,7 +144,7 @@ pub fn build_filter(query: &ComputerQuery) -> String {
     }
 }
 
-/// Выполняет поиск компьютера; возвращает все подходящие записи.
+/// Performs the computer search; returns all matching entries.
 pub async fn find_computers(
     ldap: &mut ldap3::Ldap,
     credentials: &DirectoryCredentials<'_>,
@@ -166,21 +165,20 @@ pub async fn find_computers(
     .await
 }
 
-/// Обратный DNS для IP-адреса.
+/// Reverse DNS for an IP address.
 ///
-/// Windows: `GetNameInfoW` из `ws2_32` (системный резолвер: учитывает
-/// суффиксы DNS и настройки соединения). Вызов оформлен минимальным
-/// прямым FFI: ABI функции стабилен со времён Windows XP и не зависит
-/// от генерируемых биндингов crate `windows`, чьи типы неудобно
-/// верифицировать в кроссплатформенной сборке.
+/// Windows: `GetNameInfoW` from `ws2_32` (system resolver: honours DNS
+/// suffixes and connection settings). The call uses minimal direct FFI: the
+/// function's ABI has been stable since Windows XP and does not depend on
+/// generated bindings from the `windows` crate, whose types are awkward to
+/// verify in a cross-platform build.
 ///
-/// Другие платформы: не поддерживается - приложение целевым образом
-/// работает в доменной сети Windows.
+/// Other platforms: unsupported - the app targets Windows domain networks.
 ///
 /// # Safety
-/// GetNameInfoW - стабильный Win32 API; передаём указатели на
-/// локальные repr(C)-структуры корректных размеров и буфер hostlen
-/// элементов. Функция не сохраняет указатели после возврата.
+/// GetNameInfoW is a stable Win32 API; we pass pointers to local repr(C)
+/// structures of correct sizes and a buffer of hostlen elements. The
+/// function does not retain the pointers after returning.
 #[cfg(windows)]
 pub fn reverse_dns(ip: &IpAddr) -> Result<String, AppError> {
     const AF_INET: u16 = 2;
@@ -192,8 +190,8 @@ pub fn reverse_dns(ip: &IpAddr) -> Result<String, AppError> {
     struct SockAddrIn {
         sin_family: u16,
         sin_port: u16,
-        /// `s_addr` хранится в сетевом порядке байт: октеты `Ipv4Addr`
-        /// уже в таком порядке - собираем `u32` нативным представлением.
+        /// `s_addr` is stored in network byte order: `Ipv4Addr` octets are
+        /// already in that order - assemble the `u32` with the native layout.
         sin_addr: u32,
         sin_zero: [u8; 8],
     }
@@ -290,7 +288,7 @@ mod tests {
     use super::*;
 
     #[test]
-    /// Хвостовой `$` из ADUC-копипаста допустим.
+    /// Trailing `$` from an ADUC copy-paste is allowed.
     fn classifies_netbios_names() {
         assert_eq!(
             parse_query("WS01").unwrap(),
@@ -319,8 +317,8 @@ mod tests {
     }
 
     #[test]
-    /// Вырожденный IPv4 с октетом вне диапазона не должен
-    /// проскакивать как FQDN из числовых меток.
+    /// A degenerate IPv4 with an out-of-range octet must not sneak
+    /// through as an FQDN of numeric labels.
     fn rejects_invalid_input() {
         for bad in [
             "",
@@ -342,8 +340,7 @@ mod tests {
     }
 
     #[test]
-    /// Даже если валидация когда-нибудь ослабнет, экранирование
-    /// нейтрализует спецсимволы.
+    /// Even if validation ever weakens, escaping neutralizes special characters.
     fn filter_is_injection_safe() {
         let query = ComputerQuery::NetBios("ws01".into());
         let filter = build_filter(&query);

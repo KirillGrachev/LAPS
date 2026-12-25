@@ -1,29 +1,29 @@
-//! Шифрование локальных данных приложения.
+//! Encryption of local application data.
 //!
-//! Конфигурация и журнал аудита содержат LDAP-адрес, имена компьютеров,
-//! учётные записи и историю операций с паролями. На Windows строки журнала
-//! и JSON конфигурации шифруются DPAPI в контексте текущего пользователя:
-//! файл нельзя прочитать на другой машине, под другой учётной записью или из
-//! резервной копии, снятой с диска.
+//! The config and the audit log contain the LDAP address, computer names,
+//! account names and password-operation history. On Windows the audit lines
+//! and the JSON config are encrypted with DPAPI in the current user context:
+//! the file cannot be read on another machine, under another account, or
+//! from a backup taken off the disk.
 //!
-//! На не-Windows сборках (CI/разработка) шифрование не применяется: продукт
-//! поставляется для Windows, а DPAPI там недоступен.
+//! On non-Windows builds (CI/development) encryption is not applied: the
+//! product ships for Windows, where DPAPI is unavailable.
 
 use zeroize::Zeroizing;
 
 use crate::error::AppError;
 
-/// Маркер зашифрованной строки. Позволяет читать старые незашифрованные
-/// журналы после обновления и отличать их от новых записей.
+/// Marker of an encrypted string. Lets old unencrypted logs be read after
+/// an upgrade and distinguishes them from new records.
 pub const ENCRYPTED_PREFIX: &str = "KMENC1:";
 
-/// Дополнительная энтропия DPAPI: тот же пользователь, но другое приложение
-/// не сможет расшифровать журнал, даже если получит файл.
+/// Extra entropy for DPAPI: the same user, but another application cannot
+/// decrypt the log even if it obtains the file.
 #[cfg(windows)]
 const ENTROPY: &[u8] = b"KMAruda LAPS audit v1";
 
-/// Шифрует строку журнала. На Windows - DPAPI + base64; на остальных
-/// платформах возвращает исходную строку (там DPAPI нет).
+/// Encrypts an audit line. On Windows: DPAPI + base64; on other platforms
+/// returns the original string (DPAPI is unavailable there).
 pub fn seal_text(plain: &str) -> Result<String, AppError> {
     #[cfg(windows)]
     {
@@ -39,8 +39,8 @@ pub fn seal_text(plain: &str) -> Result<String, AppError> {
     }
 }
 
-/// Расшифровывает строку журнала. `Ok(None)` - строка не зашифрована
-/// ( legacy-формат); ошибка - повреждённый или чужой шифротекст.
+/// Decrypts an audit line. `Ok(None)` means the line is not encrypted
+/// (legacy format); an error means a corrupted or foreign ciphertext.
 pub fn open_text(line: &str) -> Result<Option<Zeroizing<String>>, AppError> {
     let Some(encoded) = line.strip_prefix(ENCRYPTED_PREFIX) else {
         return Ok(None);
@@ -54,8 +54,8 @@ pub fn open_text(line: &str) -> Result<Option<Zeroizing<String>>, AppError> {
             .decode(encoded)
             .map_err(|e| AppError::Audit(format!("повреждённая строка журнала: {e}")))?;
         let plain = unprotect(&sealed)?;
-        // `plain.to_vec()` оставлял бы незатёртую копию открытого текста;
-        // проверяем UTF-8 по самому Zeroizing-буферу и не печатаем байты в ошибке.
+        // `plain.to_vec()` would leave a non-zeroized copy of the plaintext;
+        // validate UTF-8 on the Zeroizing buffer itself and never print bytes in the error.
         let text = std::str::from_utf8(plain.as_slice())
             .map_err(|_| AppError::Audit("некорректная кодировка журнала".into()))?
             .to_string();
@@ -77,10 +77,10 @@ mod dpapi {
 
     use super::ENTROPY;
 
-    /// Входные blob'ы (данные и энтропия) для CryptProtectData/CryptUnprotectData.
+    /// Input blobs (data and entropy) for CryptProtectData/CryptUnprotectData.
     pub(super) fn input_blobs(data: &[u8]) -> (CRYPT_INTEGER_BLOB, CRYPT_INTEGER_BLOB) {
-        // Строки журнала на порядок короче 4 GiB, поэтому длина гарантированно
-        // помещается в u32; переполнение невозможно по построению данных.
+        // Audit lines are far below 4 GiB, so the length always fits in u32;
+        // overflow is impossible by the way the data is built.
         let len = u32::try_from(data.len()).expect("длина данных DPAPI всегда помещается в u32");
         (
             CRYPT_INTEGER_BLOB {
@@ -94,14 +94,14 @@ mod dpapi {
         )
     }
 
-    /// Копирует результат DPAPI в owned-буфер, зануляет и освобождает
-    /// исходный буфер (его содержимое - секрет).
+    /// Copies the DPAPI result into an owned buffer, zeroes and frees the
+    /// original buffer (its content is a secret).
     pub(super) unsafe fn drain_blob(output: &CRYPT_INTEGER_BLOB) -> Vec<u8> {
         let len = output.cbData as usize;
         let mut data = vec![0u8; len];
-        // Все обращения к pbData (копия, зануление, LocalFree) под одной
-        // проверкой на null - так буфер не трогают, даже если вызывающий
-        // код когда-то забудет свою проверку.
+        // All pbData access (copy, zeroing, LocalFree) is guarded by a single
+        // null check, so the buffer is left untouched even if the caller
+        // ever forgets its own check.
         if len > 0 && !output.pbData.is_null() {
             std::ptr::copy_nonoverlapping(output.pbData, data.as_mut_ptr(), len);
             std::ptr::write_bytes(output.pbData, 0, len);
@@ -165,8 +165,8 @@ fn unprotect(data: &[u8]) -> Result<Zeroizing<Vec<u8>>, AppError> {
         if output.pbData.is_null() {
             return Err(AppError::Audit("DPAPI вернул пустой буфер".into()));
         }
-        // Открытый текст попадает сразу в Zeroizing-буфер; промежуточной
-        // копии (to_vec) нет, буфер DPAPI зануляется и освобождается.
+        // Plaintext lands directly in the Zeroizing buffer; no intermediate
+        // copy (to_vec), and the DPAPI buffer is zeroed and freed.
         let mut plain = Zeroizing::new(vec![0u8; output.cbData as usize]);
         std::ptr::copy_nonoverlapping(output.pbData, plain.as_mut_ptr(), output.cbData as usize);
         std::ptr::write_bytes(output.pbData, 0, output.cbData as usize);

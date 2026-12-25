@@ -1,22 +1,23 @@
-//! Типы LDAP-слоя: учётные данные подключения.
+//! LDAP layer types: connection credentials.
 
 use std::fmt::{self, Debug};
 use std::time::Duration;
 
 use crate::error::AppError;
 
-/// Таймаут установки соединения (и StartTLS-рукопожатия).
+/// Connection establishment timeout (including the StartTLS handshake).
 pub(super) const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
-/// Таймаут отдельной LDAP-операции (bind, поиск, modify, rootDSE).
-/// `pub` - константа реэкспортируется из `ldap/mod.rs` для доменных модулей.
+/// Timeout for a single LDAP operation (bind, search, modify, rootDSE).
+/// `pub` - the constant is re-exported from `ldap/mod.rs` for domain modules.
 pub const OPERATION_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// Параметры подключения к каталогу организации.
+/// Parameters for connecting to the organization directory.
 ///
-/// Лайфтайм `'a` - осознанное заимствование: секрет живёт в `Zeroizing<String>`
-/// у вызывающего кода и не клонируется без необходимости, поэтому поля -
-/// заимствованные строки, а не владеющие `String`. Пароль нигде не копируется:
-/// он остаётся во владении вызывающего кода на весь срок жизни `'a`.
+/// The `'a` lifetime is deliberate borrowing: the secret lives in a
+/// `Zeroizing<String>` owned by the caller and is never cloned
+/// unnecessarily, so the fields are borrowed strings, not owned `String`s.
+/// The password is never copied: it stays owned by the caller for the whole
+/// lifetime `'a`.
 #[derive(Clone)]
 pub struct DirectoryCredentials<'a> {
     pub ldap_url: &'a str,
@@ -29,11 +30,12 @@ pub struct DirectoryCredentials<'a> {
 }
 
 impl<'a> DirectoryCredentials<'a> {
-    /// Валидирующий конструктор: проверяет адрес каталога и нормализует
-    /// параметры. Пустой `base_dn` допустим (поиск по всему каталогу).
+    /// Validating constructor: checks the directory address and normalizes
+    /// the parameters. An empty `base_dn` is allowed (search across the
+    /// whole directory).
     ///
-    /// Для `ldap://` принудительно включает StartTLS: передавать учётные данные
-    /// по открытому соединению без шифрования недопустимо.
+    /// For `ldap://` StartTLS is forced on: sending credentials over an
+    /// unencrypted connection is unacceptable.
     pub fn new(
         ldap_url: &'a str,
         base_dn: &'a str,
@@ -76,8 +78,8 @@ impl<'a> DirectoryCredentials<'a> {
             ));
         }
 
-        // plaintext ldap:// всегда шифруем через StartTLS; для ldaps://
-        // соединение и так защищено, флаг остаётся как передан.
+        // Plaintext ldap:// is always encrypted via StartTLS; for ldaps://
+        // the connection is already protected, the flag stays as passed.
         let effective_start_tls = if is_secure { use_start_tls } else { true };
 
         Ok(Self {
@@ -92,11 +94,11 @@ impl<'a> DirectoryCredentials<'a> {
     }
 }
 
-/// Ручная реализация `Debug`: поле `password` выводится как `<redacted>`,
-/// остальные поля - как при `derive(Debug)`.
+/// Manual `Debug` implementation: the `password` field prints as
+/// `<redacted>`, other fields as with `derive(Debug)`.
 ///
-/// Цель - не раскрыть пароль в логи при `format!("{:?}", creds)` или
-/// логировании структуры.
+/// The goal is to keep the password out of logs when `format!("{:?}", creds)`
+/// is called or the struct is logged.
 impl Debug for DirectoryCredentials<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("DirectoryCredentials")
@@ -117,7 +119,7 @@ mod tests {
     use crate::error::AppError;
 
     #[test]
-    /// Вывод `Debug` не содержит пароль: поле `password` скрыто как `<redacted>`.
+    /// `Debug` output does not contain the password: the `password` field is hidden as `<redacted>`.
     fn debug_output_does_not_contain_password() {
         let creds = DirectoryCredentials::new(
             "ldap://company.ru",
@@ -135,14 +137,14 @@ mod tests {
     }
 
     #[test]
-    /// Валидный ldap:// и ldaps:// принимаются; ldap:// форсирует StartTLS.
+    /// Valid ldap:// and ldaps:// are accepted; ldap:// forces StartTLS.
     fn accepts_valid_urls_and_forces_start_tls_for_ldap() {
         let plain = DirectoryCredentials::new(
             "ldap://company.ru",
             "DC=company,DC=ru",
             None,
             None,
-            false, // StartTLS выключен вызывающим кодом
+            false, // StartTLS disabled by the caller
             false,
             false,
         )
@@ -171,7 +173,7 @@ mod tests {
     }
 
     #[test]
-    /// Адрес с userinfo отклоняется.
+    /// An address with userinfo is rejected.
     fn rejects_userinfo() {
         let err = DirectoryCredentials::new(
             "ldap://user:pass@company.ru",
@@ -187,7 +189,7 @@ mod tests {
     }
 
     #[test]
-    /// Адрес с query отклоняется.
+    /// An address with a query is rejected.
     fn rejects_query() {
         let err = DirectoryCredentials::new(
             "ldap://company.ru?mode=bind",
@@ -203,7 +205,7 @@ mod tests {
     }
 
     #[test]
-    /// Адрес с fragment отклоняется.
+    /// An address with a fragment is rejected.
     fn rejects_fragment() {
         let err = DirectoryCredentials::new(
             "ldap://company.ru#fragment",
@@ -219,7 +221,7 @@ mod tests {
     }
 
     #[test]
-    /// Пустой хост и неверная схема отклоняются.
+    /// An empty host and a bad scheme are rejected.
     fn rejects_empty_host_and_bad_scheme() {
         let no_host = DirectoryCredentials::new(
             "ldap://",

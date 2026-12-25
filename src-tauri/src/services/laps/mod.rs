@@ -1,20 +1,19 @@
-//! Доменная логика LAPS: поиск компьютера, чтение пароля, сброс срока.
+//! LAPS domain logic: computer search, password reading, expiration reset.
 //!
-//! Все функции работают поверх нативного LDAP-клиента
-//! ([`crate::services::ldap`]): одно соединение на операцию, никаких
-//! внешних процессов, PowerShell и RSAT.
+//! All functions work on top of the native LDAP client
+//! ([`crate::services::ldap`]): one connection per operation, no external
+//! processes, PowerShell or RSAT.
 //!
-//! Поддерживаемые варианты хранения пароля:
-//! * legacy LAPS - `ms-Mcs-AdmPwd` (открытый текст, ACL на атрибут);
-//! * Windows LAPS - `msLAPS-Password` (JSON, открытое хранение);
-//! * Windows LAPS - `msLAPS-EncryptedPassword` (шифрованное хранение):
-//!   конверт разбирается по MS-ADA2 2.66, а DPAPI-NG-блок расшифровывается
-//!   нативным API Windows LAPS (`lapsutil.dll!DecryptNormalMode`, см.
-//!   [`decrypt`]); для SSO остаётся запасной `NCryptUnprotectSecret`. Если у
-//!   учётной записи процесса нет прав KDS или нет маршрута к контроллеру
-//!   домена, карточка всё равно возвращается: UI показывает диагностику
-//!   и доступные действия (например, сброс срока - агент сгенерирует
-//!   новый пароль).
+//! Supported password storage flavors:
+//! * legacy LAPS - `ms-Mcs-AdmPwd` (plaintext, ACL on the attribute);
+//! * Windows LAPS - `msLAPS-Password` (JSON, plaintext storage);
+//! * Windows LAPS - `msLAPS-EncryptedPassword` (encrypted storage): the
+//!   envelope is parsed per MS-ADA2 2.66, and the DPAPI-NG blob is decrypted
+//!   by the native Windows LAPS API (`lapsutil.dll!DecryptNormalMode`, see
+//!   [`decrypt`]); SSO falls back to `NCryptUnprotectSecret`. If the process
+//!   account lacks KDS rights or a route to a domain controller, the card is
+//!   still returned: the UI shows diagnostics and available actions (e.g.
+//!   expiration reset - the agent generates a new password).
 
 mod decrypt;
 mod expiration;
@@ -41,8 +40,8 @@ use expiration::build_rotation_mods;
 use parse::{build_laps_info, parse_encrypted_laps_blob, ATTR_WIN_ENCRYPTED};
 use query::{find_computers, parse_query_async};
 
-/// Учётная запись для KDS-дешифровки: явный вход даёт свой токен,
-/// SSO оставляет работу под текущим процессом.
+/// KDS decryption account: an explicit login yields its own token,
+/// SSO keeps the work under the current process identity.
 fn decrypt_identity(credentials: &DirectoryCredentials<'_>) -> Option<DecryptIdentity> {
     if credentials.use_integrated_auth {
         return None;
@@ -53,10 +52,10 @@ fn decrypt_identity(credentials: &DirectoryCredentials<'_>) -> Option<DecryptIde
         return None;
     }
     let (split_domain, user) = split_bind_account(account);
-    // UPN нельзя передавать вместе с доменом; короткому имени домен
-    // подставляем из Base DN/LDAP URL (домен каталога), затем из текущей
-    // Windows-сессии. Иначе LogonWithCredentials создаёт локальный токен,
-    // и KDS отвечает 0x8009002C, даже когда права в AD есть.
+    // A UPN must not be passed together with a domain; for a short name the
+    // domain is derived from the Base DN/LDAP URL (catalog domain), then from
+    // the current Windows session. Otherwise LogonWithCredentials creates a
+    // local token and KDS answers 0x8009002C even when AD rights exist.
     let domain = match split_domain {
         Some(domain) => Some(domain.to_string()),
         None if account.contains('@') => None,
@@ -76,7 +75,7 @@ fn decrypt_identity(credentials: &DirectoryCredentials<'_>) -> Option<DecryptIde
     })
 }
 
-/// DNS-домен из Base DN: `DC=company,DC=ru` -> `company.ru`.
+/// DNS domain from Base DN: `DC=company,DC=ru` -> `company.ru`.
 fn domain_from_base_dn(base_dn: &str) -> Option<String> {
     let parts: Vec<&str> = base_dn
         .split(',')
@@ -91,7 +90,7 @@ fn domain_from_base_dn(base_dn: &str) -> Option<String> {
     (!parts.is_empty()).then(|| parts.join("."))
 }
 
-/// DNS-домен из LDAP URL: `ldap://dc1.company.ru` -> `company.ru`.
+/// DNS domain from LDAP URL: `ldap://dc1.company.ru` -> `company.ru`.
 fn domain_from_ldap_url(url: &str) -> Option<String> {
     let host = url
         .split_once("://")
@@ -114,8 +113,8 @@ fn domain_from_ldap_url(url: &str) -> Option<String> {
     }
 }
 
-/// NetBIOS-домен текущей Windows-сессии, если он не совпадает с именем
-/// компьютера (то есть пользователь действительно доменный).
+/// NetBIOS domain of the current Windows session, if it differs from the
+/// computer name (i.e. the user is genuinely domain-joined).
 fn current_domain() -> Option<String> {
     let domain = std::env::var("USERDOMAIN").ok()?.trim().to_string();
     let computer = std::env::var("COMPUTERNAME").unwrap_or_default();
@@ -126,8 +125,8 @@ fn current_domain() -> Option<String> {
     }
 }
 
-/// `COMPANY\user` -> (Some("COMPANY"), "user"); UPN и короткое имя
-/// передаются как есть (домен определяется Windows/UPN-суффиксом).
+/// `COMPANY\user` -> (Some("COMPANY"), "user"); UPN and short names are
+/// passed through as-is (the domain comes from the Windows session/UPN suffix).
 fn split_bind_account(account: &str) -> (Option<&str>, &str) {
     match account.split_once('\\') {
         Some((domain, user)) if !domain.trim().is_empty() && !user.trim().is_empty() => {
@@ -137,11 +136,11 @@ fn split_bind_account(account: &str) -> (Option<&str>, &str) {
     }
 }
 
-/// Карточка компьютера: для шифрованного хранения разбираем конверт
-/// `msLAPS-EncryptedPassword` и расшифровываем DPAPI-NG-блок нативно
-/// (`lapsutil.dll!DecryptNormalMode`, см. [`decrypt`]). Любая ошибка (нет прав KDS,
-/// нет маршрута к контроллеру домена, повреждённый блок) не является
-/// отказом операции: карточка возвращается без пароля с диагностикой.
+/// Computer card: for encrypted storage the `msLAPS-EncryptedPassword`
+/// envelope is parsed and the DPAPI-NG blob decrypted natively
+/// (`lapsutil.dll!DecryptNormalMode`, see [`decrypt`]). Any failure (no KDS
+/// rights, no route to a domain controller, corrupted blob) is not an
+/// operation failure: the card is returned without the password, with diagnostics.
 async fn laps_info_from_entry(
     entry: &mut NormalizedEntry,
     credentials: &DirectoryCredentials<'_>,
@@ -176,11 +175,11 @@ async fn laps_info_from_entry_inner(
         }
     };
 
-    // Метка обновления из заголовка атрибута полезна и без дешифровки.
+    // The update timestamp from the attribute header is useful even without decryption.
     info.updated_at = parsed.updated_at.and_then(time::filetime_to_rfc3339_local);
 
-    // lapsutil/LogonWithCredentials - блокирующие Win32/RPC-вызовы.
-    // Уводим их с async-воркера, иначе недоступный DC подвешивает команду.
+    // lapsutil/LogonWithCredentials are blocking Win32/RPC calls; move them off the
+    // async worker, otherwise an unreachable DC would hang the command.
     let candidates: Vec<Vec<u8>> = parsed.candidates.iter().map(|part| part.to_vec()).collect();
     let identity = decrypt_identity(credentials);
     let identity_label = identity
@@ -222,14 +221,14 @@ fn apply_decrypted(info: &mut LapsInfo, plain: parse::WindowsPlainPassword) {
     info.decrypt_error = None;
 }
 
-/// Максимум имён в диагностике неоднозначного поиска.
+/// Max names in the ambiguous-search diagnostic.
 const AMBIGUOUS_LIST_LIMIT: usize = 8;
-/// Поиск компьютера и чтение его LAPS-карточки.
+/// Search for a computer and read its LAPS card.
 ///
-/// Ошибки возвращаются для транспортных/протокольных проблем, «не найден»
-/// и неоднозначности. Компьютер с шифрованным паролем - **не** ошибка:
-/// возвращается карточка с `flavor = WindowsEncrypted` и `password = None`,
-/// чтобы UI показал диагностику и доступные операции.
+/// Errors are returned for transport/protocol problems, "not found" and
+/// ambiguity. A computer with an encrypted password is **not** an error:
+/// the card is returned with `flavor = WindowsEncrypted` and `password = None`
+/// so the UI can show diagnostics and available operations.
 pub async fn search_computer(
     credentials: &DirectoryCredentials<'_>,
     raw_query: &str,
@@ -285,10 +284,9 @@ pub async fn search_computer(
     }
 }
 
-/// Карточка компьютера обязана содержать читаемый пароль, кроме случаев
-/// шифрованного хранения (там UI показывает диагностику и управление сроком).
-/// Шифрованный вариант возвращаем карточкой с `password = None` -
-/// это не ошибка: UI показывает диагностику и доступные операции.
+/// The computer card must contain a readable password, except encrypted storage
+/// (there the UI shows diagnostics and expiration management): the encrypted
+/// variant returns the card with `password = None` - that is not an error.
 fn ensure_password_readable(info: &LapsInfo) -> Result<(), AppError> {
     match info.flavor {
         model::LapsFlavor::Legacy
@@ -303,14 +301,11 @@ fn ensure_password_readable(info: &LapsInfo) -> Result<(), AppError> {
     }
 }
 
-/// Сброс/продление срока истечения пароля LAPS по DN объекта.
+/// Reset/extend the LAPS password expiration by object DN.
 ///
-/// Возвращает свежую карточку компьютера (перечитанную после модификации),
-/// чтобы UI показал актуальное состояние.
-/// Текущее состояние объекта: какие атрибуты срока присутствуют.
-/// После записи объект перечитывается: UI показывает фактическое состояние.
-/// Объект исчез между операциями - крайне маловероятно, но контракт
-/// требует карточку: возвращаем состояние «до».
+/// Returns a fresh computer card re-read after the modification so the UI
+/// shows the actual state. If the object disappeared between operations
+/// (extremely unlikely, but the contract demands a card), the "before" state is returned.
 pub async fn rotate_password(
     credentials: &DirectoryCredentials<'_>,
     dn: &str,
@@ -372,7 +367,7 @@ pub async fn rotate_password(
     Ok(info)
 }
 
-/// Диапазоны валидации DN объекта, приходящего с фронтенда.
+/// Validation constraints for the object DN coming from the frontend.
 fn validate_dn(dn: &str) -> Result<(), AppError> {
     let dn = dn.trim();
     if dn.is_empty() || dn.len() > 1024 {
@@ -385,8 +380,8 @@ fn validate_dn(dn: &str) -> Result<(), AppError> {
             "DN объекта содержит недопустимые символы".into(),
         ));
     }
-    // Компьютер в AD всегда CN=...; OU=/DC= не принимаем: команда меняет
-    // атрибуты объекта по DN, и лишние формы - ненужная поверхность атаки.
+    // A computer in AD is always CN=...; OU=/DC= are rejected: the command
+    // modifies object attributes by DN, and extra forms are an unnecessary attack surface.
     if !dn.to_ascii_lowercase().starts_with("cn=") {
         return Err(AppError::Validation(
             "DN объекта компьютера должен начинаться с CN=".into(),
@@ -395,7 +390,7 @@ fn validate_dn(dn: &str) -> Result<(), AppError> {
     Ok(())
 }
 
-/// Base-поиск объекта компьютера по DN.
+/// Base-scope search for the computer object by DN.
 async fn search_base_computer(
     ldap: &mut ldap3::Ldap,
     url: &str,
@@ -412,7 +407,7 @@ async fn search_base_computer(
     .await
 }
 
-/// База поиска: Base DN из настроек или `defaultNamingContext` из rootDSE.
+/// Search base: Base DN from settings or `defaultNamingContext` from rootDSE.
 pub(crate) async fn resolve_base_dn(
     ldap: &mut ldap3::Ldap,
     credentials: &DirectoryCredentials<'_>,
@@ -432,9 +427,9 @@ pub(crate) async fn resolve_base_dn(
     })
 }
 
-/// Диагностика подключения: bind, rootDSE, пробная выборка компьютеров.
-/// `auth_mode` - метка режима, которым выполнялась проверка
-/// (`integrated` / `account` / `anonymous`): вызывающий знает сессию.
+/// Connection diagnostics: bind, rootDSE, trial computer search.
+/// `auth_mode` is the label of the mode used for the check
+/// (`integrated` / `account` / `anonymous`): the caller knows the session.
 pub async fn test_connection(
     credentials: &DirectoryCredentials<'_>,
     auth_mode: &str,
@@ -489,7 +484,7 @@ mod tests {
             (None, "ivanov@company.ru")
         );
         assert_eq!(split_bind_account("ivanov"), (None, "ivanov"));
-        // Кривой backslash не должен давать пустой домен/пользователь.
+        // A malformed backslash must not yield an empty domain/user.
         assert_eq!(split_bind_account(r"\ivanov"), (None, r"\ivanov"));
         assert_eq!(split_bind_account(r"COMPANY\"), (None, r"COMPANY\"));
     }
@@ -540,7 +535,7 @@ mod tests {
             validate_dn(&("CN=x".to_string() + &"y".repeat(2000))),
             Err(AppError::Validation(_))
         ));
-        // Не CN= - не компьютер: OU=/DC= не принимаем.
+        // Not CN= means not a computer: OU=/DC= are rejected.
         assert!(matches!(
             validate_dn("OU=Workstations,DC=company,DC=ru"),
             Err(AppError::Validation(_))

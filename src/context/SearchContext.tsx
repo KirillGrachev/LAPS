@@ -8,7 +8,7 @@ interface SearchContextType {
     setIsSearching: (val: boolean) => void;
     isRotating: boolean;
     setIsRotating: (val: boolean) => void;
-    /** Последняя операция сброса срока - для раздельных индикаторов кнопок. */
+    /** Last expiration-reset kind, so the two buttons have separate indicators. */
     rotationKind: 'now' | 'at' | null;
     setRotationKind: (val: 'now' | 'at' | null) => void;
     result: LapsInfo | null;
@@ -17,7 +17,7 @@ interface SearchContextType {
     setError: (val: string | null) => void;
     lastSearchQuery: string;
     setLastSearchQuery: (val: string) => void;
-    /** Поколение сессии: растёт при выходе, чтобы поздние ответы не вернули карточку. */
+    /** Session epoch: grows on logout so late responses cannot bring the card back. */
     sessionEpoch: number;
 }
 
@@ -34,8 +34,8 @@ export function SearchProvider({ children }: { children: ReactNode }) {
     const { session, checking } = useSession();
 
     /**
-     * Выход/истечение сессии: пароль не должен переживать logout.
-     * `checking` защищает от очистки на старте, пока статус ещё неизвестен.
+     * Logout/session expiry: the password must not survive logout.
+     * `checking` guards against clearing at startup while the status is still unknown.
      */
     useEffect(() => {
         if (checking || session) return;
@@ -43,7 +43,7 @@ export function SearchProvider({ children }: { children: ReactNode }) {
         setSessionEpoch((value) => value + 1);
         if (password) {
             void clearClipboardIfEquals(password).catch(() => {
-                // Clipboard может быть недоступен - это best effort.
+                // Clipboard may be unavailable - this is best effort.
             });
         }
         setResult(null);

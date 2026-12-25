@@ -1,9 +1,9 @@
-//! Команды LAPS: поиск компьютера с паролем, сброс/продление срока,
-//! отметка о копировании пароля.
+//! LAPS commands: computer lookup with password, expiry reset/extension,
+//! password-copy notification.
 //!
-//! Каждая операция журналируется **здесь**, до возврата результата во
-//! фронтенд: журнал аудита ведёт бэкенд, а не UI (его нельзя обойти
-//! манипуляциями в интерфейсе).
+//! Every operation is audited **here**, before the result is returned to the
+//! frontend: the audit log is owned by the backend, not the UI, so it cannot
+//! be bypassed by manipulating the interface.
 
 use tauri::State;
 
@@ -14,9 +14,9 @@ use crate::state::AppState;
 
 use super::{write_audit, AdSession};
 
-/// Поиск компьютера и чтение пароля LAPS.
+/// Look up a computer and read its LAPS password.
 ///
-/// `query` - имя (WS01), FQDN (ws01.company.ru) или IP-адрес.
+/// `query` - name (WS01), FQDN (ws01.company.ru) or IP address.
 #[tauri::command(rename_all = "camelCase")]
 pub async fn search_computer(
     state: State<'_, AppState>,
@@ -70,14 +70,14 @@ pub async fn search_computer(
     result
 }
 
-/// Сброс («сменить сейчас») или продление срока истечения пароля LAPS.
+/// Reset ("change now") or extend the LAPS password expiration.
 ///
-/// * `dn` - DN объекта компьютера из результата `search_computer`;
-/// * `mode` - `"now"` (записать текущий момент: срок уже наступил, агент
-///   сменит пароль при следующем применении политики) или `"at"` (записать
-///   конкретную дату);
-/// * `localDateTime` - для режима `"at"`: наивная локальная строка
-///   `YYYY-MM-DDTHH:MM[:SS]` из datetime-пикера.
+/// * `dn` - the computer object DN from the `search_computer` result;
+/// * `mode` - `"now"` (write the current moment: expiry is already past, the
+///   agent changes the password on the next policy application) or `"at"`
+///   (write a specific date);
+/// * `localDateTime` - for mode `"at"`: naive local string
+///   `YYYY-MM-DDTHH:MM[:SS]` from the datetime picker.
 #[tauri::command(rename_all = "camelCase")]
 pub async fn rotate_password(
     state: State<'_, AppState>,
@@ -155,9 +155,9 @@ pub async fn rotate_password(
     result
 }
 
-/// Отметка о копировании пароля в буфер обмена. Копирование выполняет
-/// фронтенд (clipboard API webview), но событие пишется в общий журнал -
-/// вызов этой команды обязателен для полноты аудита.
+/// Record a password copy to the clipboard. The copy itself is performed by
+/// the frontend (webview clipboard API), but the event is written to the
+/// shared audit log - calling this command is required for audit completeness.
 #[tauri::command(rename_all = "camelCase")]
 pub async fn note_password_copied(
     state: State<'_, AppState>,
@@ -178,13 +178,14 @@ pub async fn note_password_copied(
     Ok(())
 }
 
-/// Подробности для журнала: одна строка ограниченной длины
-/// (тексты LDAP-ошибок бывают многосотнезнаковыми).
+/// Details for the audit log: a single line of bounded length (LDAP error
+/// texts can be several hundred characters long).
 ///
-/// Обрезка в один проход со счётчиком: `result.chars().count()` в старом
-/// варианте пересчитывал всю строку на каждой итерации - O(n²) на длинных
-/// текстах. Счётчик `len` равен числу добавленных символов, так что
-/// условия «count >= MAX_LEN» идентичны прежним и семантика сохранена.
+/// Single-pass truncation with a counter: `result.chars().count()` in the old
+/// variant recounted the whole string on every iteration - O(n²) on long
+/// texts. The `len` counter equals the number of appended characters, so the
+/// `count >= MAX_LEN` conditions are identical to the previous ones and the
+/// semantics are preserved.
 fn truncate_details(message: &str) -> String {
     const MAX_LEN: usize = 300;
     let mut result = String::new();
@@ -204,11 +205,11 @@ fn truncate_details(message: &str) -> String {
     result
 }
 
-/// Аудит-успех: единый конструктор события и записи в журнал.
+/// Audit success: single event constructor and log write.
 ///
-/// Основа события берётся из [`AuditLogger::event`] (время, субъект,
-/// действие, цель и код `"OK"`); затем добавляется вариант LAPS из
-/// [`LapsInfo::flavor`] и подробности. Пароль не попадает в журнал.
+/// The event base comes from [`AuditLogger::event`] (time, actor, action,
+/// target and `"OK"` code); then the LAPS flavor from [`LapsInfo::flavor`] and
+/// details are added. The password is never written to the log.
 async fn audit_ok(
     state: &AppState,
     enabled: bool,
@@ -224,11 +225,11 @@ async fn audit_ok(
     write_audit(state, enabled, event).await;
 }
 
-/// Аудит-отказ: код из типизированной [`AppError`] и срезанный текст.
+/// Audit failure: code from the typed [`AppError`] and truncated text.
 ///
-/// Основа события - [`AuditLogger::event`] с кодом [`AppError::code`],
-/// подробности - [`truncate_details`] от текст [`AppError`]; пароль не
-/// попадает в журнал.
+/// The event base is [`AuditLogger::event`] with [`AppError::code`], details
+/// are [`truncate_details`] applied to the [`AppError`] text; the password is
+/// never written to the log.
 async fn audit_err(
     state: &AppState,
     enabled: bool,

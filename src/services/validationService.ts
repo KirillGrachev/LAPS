@@ -1,7 +1,7 @@
 /**
- * Клиентская валидация поискового запроса - зеркало серверных правил
- * (`services/laps/query.rs`). Сервер валидирует повторно и строже:
- * клиентская проверка нужна только для мгновенного отклика UI.
+ * Client-side validation of the search query - mirror of the server rules
+ * (`services/laps/query.rs`). The server re-validates and is stricter:
+ * the client-side check exists only for instant UI feedback.
  */
 import type { TranslationKeys } from '../i18n/index.tsx';
 
@@ -16,9 +16,9 @@ const IPV4_RE = /^(\d{1,3})(\.\d{1,3}){3}$/;
 const IPV6_RE = /^[0-9A-Fa-f:]+$/;
 
 /**
- * FQDN: метки из букв/цифр/дефисов; четыре полностью числовых лейбла -
- * вырожденный IPv4 (в т.ч. невалидный, вроде 10.0.0.256): такие значения
- * проверяются как IP, а не как имя.
+ * FQDN: labels of letters/digits/hyphens; four fully numeric labels are a
+ * degenerate IPv4 (including invalid ones like 10.0.0.256): such values are
+ * checked as an IP, not as a name.
  */
 function isValidFqdn(value: string): boolean {
     const normalized = value.replace(/\.$/, '');
@@ -49,7 +49,7 @@ export function validateComputerQuery(raw: string): ValidationResult {
     return { valid: false, errorKey: 'search.errors.pattern' as TranslationKeys };
 }
 
-/** Локальная валидация значения datetime-local перед отправкой. */
+/** Local validation of a datetime-local value before submission. */
 export function validateLocalDateTime(value: string): ValidationResult {
     if (!value) {
         return { valid: false, errorKey: 'search.errors.empty' as TranslationKeys };

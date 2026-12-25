@@ -1,9 +1,9 @@
-//! Сборка Tauri-приложения: плагины, состояние, ужесточение webview,
-//! страховка показа окна и реестр IPC-команд.
+//! Tauri application composition: plugins, state, webview hardening,
+//! the window-show failsafe and the IPC command registry.
 //!
-//! `main.rs` намеренно тонкий - вся композиция здесь, в библиотеке
-//! `app_lib`, чтобы её можно было переиспользовать в тестах
-//! (архитектура - как в `kmaruda-phonebook`).
+//! `main.rs` is intentionally thin - all composition lives in the `app_lib`
+//! library so it can be reused in tests (architecture mirrors
+//! `kmaruda-phonebook`).
 
 mod commands;
 mod error;
@@ -23,23 +23,23 @@ use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt, EnvFilte
 
 use state::AppState;
 
-/// Метка главного окна из `tauri.conf.json`.
+/// Label of the main window from `tauri.conf.json`.
 const MAIN_WINDOW: &str = "main";
 
-/// Запуск приложения: композиция плагинов, состояния и подготовка окна.
+/// Application entry point: plugin composition, state and window setup.
 ///
-/// До инициализации Tauri проверяется наличие WebView2 Runtime - без него
-/// окно создать нечем; при отсутствии показывается нативный диалог, проверка
-/// отключается переменной `KMLAPS_SKIP_WEBVIEW_CHECK=1`. Плагин единственного
-/// экземпляра регистрируется первым (требование плагина на Windows): второй
-/// экземпляр не запускается - активируется существующее окно. Видимость окна
-/// намеренно не восстанавливается из прошлой сессии: окно показывает фронтенд
-/// после гидрации, а при сбое JS срабатывает страховочный таймер показа.
-/// Плагин opener открывает внешние ссылки и папку журнала из Rust-команд
-/// (фронтенд не имеет прямых разрешений плагинов - минимум поверхности).
-/// В `setup`: разумный размер окна после аварийного восстановления,
-/// отключение веб-поведений WebView (продукт - приложение, а не сайт),
-/// бренд-иконка окна и страховка принудительного показа.
+/// WebView2 Runtime presence is checked before Tauri init - without it the
+/// window has nothing to render; if missing, a native dialog is shown, and the
+/// check can be disabled via `KMLAPS_SKIP_WEBVIEW_CHECK=1`. The single-instance
+/// plugin is registered first (plugin requirement on Windows): a second instance
+/// does not start - the existing window is activated instead. Window visibility
+/// is intentionally not restored from the previous session: the window shows the
+/// frontend after hydration, and on JS failure the failsafe show timer kicks in.
+/// The opener plugin opens external links and the log folder from Rust commands
+/// (the frontend has no direct plugin permissions - minimal attack surface).
+/// In `setup`: sane window size after crash recovery, disabled WebView web
+/// behaviors (this is an app, not a website), brand window icon and the
+/// forced-show failsafe.
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     #[cfg(target_os = "windows")]
@@ -57,10 +57,10 @@ pub fn run() {
         }))
         .plugin(tauri_plugin_opener::init())
         .setup(|app| {
-            // Сначала данные и миграция 2.x: файловый лог создаёт каталог
-            // `%APPDATA%\KMAruda LAPS\logs`, и если сделать это раньше,
-            // `resolve_config_dir` примет новый каталог за существующий
-            // и пропустит перенос настроек прошлой версии.
+            // Data and 2.x migration come first: the file log creates the
+            // `%APPDATA%\KMAruda LAPS\logs` directory, and doing it earlier
+            // would make `resolve_config_dir` treat the new directory as
+            // existing and skip migrating settings from the previous version.
             let state = AppState::init(app.handle())?;
             app.manage(state);
 
@@ -126,9 +126,9 @@ pub fn run() {
         .expect("error while running tauri application");
 }
 
-/// Метка времени логов в локальном поясе: `2026-10-05 13:42:07.682 +03:00`.
-/// Дефолтный RFC3339-UTC с микросекундами неудобен глазами и не совпадает
-/// с часами инженера и метками журнала аудита.
+/// Log timestamp in the local timezone: `2026-10-05 13:42:07.682 +03:00`.
+/// Default RFC3339-UTC with microseconds is hard to read and does not match
+/// the engineer's clock or audit log timestamps.
 struct LocalTimer;
 
 impl tracing_subscriber::fmt::time::FormatTime for LocalTimer {
@@ -147,15 +147,15 @@ impl tracing_subscriber::fmt::time::FormatTime for LocalTimer {
     }
 }
 
-/// Подписчик логов: консоль и файл без ANSI-эскейпов (журнал читают и в
-/// перенаправленном файле вида `kmaruda-laps.exe > log.txt`, где эскейпы -
-/// мусор); модуль-источник пишется только в отладочной сборке.
+/// Log subscriber: console and file without ANSI escapes (the log is read in
+/// redirected files like `kmaruda-laps.exe > log.txt`, where escapes are
+/// noise); the module source target is written only in debug builds.
 static LOG_GUARD: OnceLock<WorkerGuard> = OnceLock::new();
 
 fn init_tracing() {
-    // В release файловый лог не должен накапливать имена учётных записей,
-    // DN и URL: подробный журнал операций ведёт аудит (он зашифрован).
-    // Для разбора инцидента фильтр можно поднять через RUST_LOG.
+    // In release the file log must not accumulate account names, DNs and URLs:
+    // detailed operation history is kept by the audit (it is encrypted).
+    // For incident analysis the filter can be raised via RUST_LOG.
     let default_filter = if cfg!(debug_assertions) {
         "app_lib=debug,info"
     } else {
@@ -192,24 +192,24 @@ fn init_tracing() {
         .init();
 }
 
-/// Минимальный и стандартный размеры главного окна (логические пиксели).
-/// Держим синхронно с `minWidth/minHeight` и `width/height` в tauri.conf.json.
+/// Minimum and default sizes of the main window (logical pixels).
+/// Kept in sync with `minWidth/minHeight` and `width/height` in tauri.conf.json.
 const MIN_WINDOW_WIDTH: u32 = 900;
 const MIN_WINDOW_HEIGHT: u32 = 680;
 const DEFAULT_WINDOW_WIDTH: u32 = 980;
 const DEFAULT_WINDOW_HEIGHT: u32 = 720;
 
-/// Приводит окно к допустимым размерам после восстановления состояния.
+/// Clamps the window to allowed sizes after state restoration.
 ///
-/// Плагин window-state может восстановить размер, сохранённый в сессии,
-/// когда ограничения ещё не действовали (или сохранённый в физических
-/// пикселях на другом DPI): ОС не применяет минимум к восстановленному
-/// размеру, и окно открывается меньше допустимого, а первая же попытка
-/// ресайза «выстреливает» его к минимуму без возможности вернуться.
-/// Поэтому: (1) минимум выставляется рантаймом сразу, (2) восстановленный
-/// размер сравнивается с минимумом В ЛОГИЧЕСКИХ пикселях (через scale
-/// factor) и при нарушении заменяется стандартным с центрированием.
-/// Окно всегда без системной рамки: управление - только наш TitleBar.
+/// The window-state plugin may restore a size saved in a session when the
+/// constraints were not in effect yet (or saved in physical pixels on another
+/// DPI): the OS does not apply the minimum to a restored size, so the window
+/// opens smaller than allowed, and the first resize attempt snaps it to the
+/// minimum with no way back. Therefore: (1) the minimum is applied at runtime
+/// immediately, (2) the restored size is compared with the minimum in LOGICAL
+/// pixels (via scale factor) and replaced with the default size, centered, if
+/// violated. The window always has no system frame: controls come only from
+/// our TitleBar.
 fn sanitize_main_window_size(app: &tauri::App) {
     let Some(window) = app.get_webview_window(MAIN_WINDOW) else {
         return;
@@ -239,21 +239,20 @@ fn sanitize_main_window_size(app: &tauri::App) {
     }
 }
 
-/// Отключение встроенных веб-поведений WebView2 (см. kmaruda-phonebook):
-/// автозаполнение форм/паролей, зум, браузерные акселераторы, свайп-навигация,
-/// статус-бар ссылок, контекстное меню браузера; DevTools - только в debug.
+/// Disables built-in WebView2 web behaviors (see kmaruda-phonebook):
+/// form/password autofill, zoom, browser accelerators, swipe navigation,
+/// link status bar, browser context menu; DevTools - only in debug.
 ///
-/// Trait `Interface` для `.cast()` берётся из `windows-core` той же версии (0.62),
-/// на которой собран webview2-com-sys 0.39 (его использует wry/tauri). Импорт из
-/// crate `windows` 0.61 дал бы ДРУГОЙ экземпляр трейта `Interface` -
-/// и метод `.cast()` не нашёлся бы (ошибка E0599).
+/// The `Interface` trait for `.cast()` comes from `windows-core` of the same
+/// version (0.62) that webview2-com-sys 0.39 was built against (used by
+/// wry/tauri). Importing from crate `windows` 0.61 would give a DIFFERENT
+/// instance of the `Interface` trait - and `.cast()` would not resolve (E0599).
 ///
 /// # Safety
-/// Замыкание выполняется на главном потоке, пока WebView жив;
-/// controller/CoreWebView2/Settings возвращают валидные COM-объекты,
-/// вызовы только выставляют настройки интерфейса. Приведения к
-/// Settings3..6 - проверенные QueryInterface, каждый результат
-/// проверяется перед использованием.
+/// The closure runs on the main thread while the WebView is alive;
+/// controller/CoreWebView2/Settings return valid COM objects,
+/// calls only set interface settings. Casts to Settings3..6 are verified
+/// QueryInterfaces, each result is checked before use.
 #[cfg(target_os = "windows")]
 fn harden_main_webview(app: &tauri::App) {
     use webview2_com::Microsoft::Web::WebView2::Win32::{
@@ -273,13 +272,13 @@ fn harden_main_webview(app: &tauri::App) {
         return;
     };
 
-    // Окно должно появляться сразу, без DWM-анимации открытия/закрытия:
-    // это desktop-приложение, а не web-страница с «подъёмом».
+    // The window must appear immediately, without DWM open/close animation:
+    // this is a desktop app, not a web page with a fade-in.
     if let Ok(hwnd) = window.hwnd() {
         let disable = BOOL(1);
-        // Tauri использует windows 0.62, а DWM-вызов ниже - из windows 0.61
-        // (та же версия, что у остальных реестровых API). Конвертируем raw
-        // handle, чтобы не тащить вторую версию `windows` в публичный API.
+        // Tauri uses windows 0.62, while the DWM call below is from windows 0.61
+        // (same version as the rest of the registry APIs). Convert the raw
+        // handle to avoid dragging a second `windows` version into the public API.
         let hwnd = HWND(hwnd.0);
         let result = unsafe {
             DwmSetWindowAttribute(
@@ -292,8 +291,8 @@ fn harden_main_webview(app: &tauri::App) {
         if let Err(error) = result {
             warn!(%error, "не удалось отключить DWM-переходы окна");
         }
-        // Пароли не должны попадать на скриншоты и в трансляции экрана.
-        // Поддерживается Windows 10 2004+; на старых сборках просто warn.
+        // Passwords must not reach screenshots and screen broadcasts.
+        // Supported on Windows 10 2004+; on older builds it just warns.
         let affinity = unsafe { SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE) };
         if let Err(error) = affinity {
             warn!(%error, "не удалось исключить окно из захвата экрана");
@@ -333,7 +332,7 @@ fn harden_main_webview(app: &tauri::App) {
 #[cfg(not(target_os = "windows"))]
 fn harden_main_webview(_app: &tauri::App) {}
 
-/// Иконка окна и кнопки таскбара - из бренд-файла, встроенного в бинарник.
+/// Window icon and taskbar button - from the brand file embedded in the binary.
 fn set_main_window_icon(app: &tauri::App) {
     let Some(window) = app.get_webview_window(MAIN_WINDOW) else {
         warn!("главное окно не найдено - иконка не установлена");

@@ -1,4 +1,4 @@
-//! Реестр IPC-команд и общие вспомогательные механизмы.
+//! IPC command registry and shared helper mechanisms.
 
 pub mod audit;
 pub mod auth;
@@ -15,13 +15,13 @@ use crate::services::config::{ensure_connection_config, AppConfig, ConfigStore};
 use crate::services::ldap::DirectoryCredentials;
 use crate::state::{AppState, Session};
 
-/// Выполнить блокирующую работу вне главного потока.
+/// Run blocking work outside the main thread.
 ///
-/// В Tauri v2 **синхронные** команды исполняются на главном потоке окна
-/// (цикл событий окна/WebView). Чтение конфигурации и запись журнала на
-/// таком потоке подвесили бы UI. Поэтому все блокирующие операции обёрнуты
-/// в `spawn_blocking`: главный поток лишь ждёт готовый результат в
-/// async-задаче, окно остаётся отзывчивым.
+/// In Tauri v2 **synchronous** commands run on the window's main thread
+/// (the window/WebView event loop). Reading configuration and writing the
+/// audit log on such a thread would freeze the UI. Therefore all blocking
+/// operations are wrapped in `spawn_blocking`: the main thread only awaits the
+/// finished result in an async task, keeping the window responsive.
 pub(crate) async fn run_blocking<F, T>(job: F) -> Result<T, AppError>
 where
     F: FnOnce() -> Result<T, AppError> + Send + 'static,
@@ -32,17 +32,16 @@ where
         .map_err(|e| AppError::Internal(format!("блокирующая задача завершилась аварией: {e}")))?
 }
 
-/// Готовая к работе с AD сессия: конфигурация + учётные данные входа.
+/// A session ready for AD work: configuration + login credentials.
 ///
-/// Источник учётных данных - живая сессия входа ([`Session`], только в
-/// памяти процесса): для SSO это флаг интегрированной аутентификации,
-/// для явного входа - учётная запись и пароль, введённые при запуске
-/// (пароль обёрнут в `Zeroizing`, живёт до выхода из приложения).
-/// До входа команды, обращающиеся к AD, отклоняются с
-/// [`AppError::NotAuthenticated`].
+/// The credential source is the live login session ([`Session`], kept only in
+/// process memory): for SSO this is the integrated authentication flag, for
+/// explicit login the account and password entered at launch (the password is
+/// wrapped in `Zeroizing` and lives until the app exits). Before login,
+/// commands that touch AD are rejected with [`AppError::NotAuthenticated`].
 pub(crate) struct AdSession {
     pub config: AppConfig,
-    /// Субъект для журнала аудита.
+    /// Subject for the audit log.
     pub actor: String,
     pub integrated: bool,
     pub account: Option<String>,
@@ -50,23 +49,23 @@ pub(crate) struct AdSession {
 }
 
 impl AdSession {
-    /// Сессия для команд, требующих входа (поиск, ротация, аудит-копия).
+    /// Session for commands that require login (search, rotation, audit-copy).
     pub async fn gated(state: &AppState) -> Result<Self, AppError> {
         Self::build(state, true).await
     }
 
-    /// Сессия для команд, доступных до входа (проверка подключения):
-    /// учётные данные берём из живой сессии, если она есть, иначе SSO
-    /// или анонимный режим - результат честен и помечается `auth_mode`.
+    /// Session for commands available before login (connection test):
+    /// credentials are taken from the live session if present, otherwise SSO
+    /// or anonymous mode - the result is honest and marked with `auth_mode`.
     pub async fn ungated(state: &AppState) -> Result<Self, AppError> {
         Self::build(state, false).await
     }
 
-    /// Сборка сессии: конфигурация и учётные данные живого входа.
+    /// Assemble the session: configuration and live-login credentials.
     ///
-    /// До входа доступен только анонимный режим (или SSO внутри живой
-    /// сессии). Конфигурация больше не хранит режим аутентификации -
-    /// его выбирает пользователь на экране входа.
+    /// Before login only anonymous mode is available (or SSO inside a live
+    /// session). The configuration no longer stores the authentication mode -
+    /// it is chosen by the user on the login screen.
     async fn build(state: &AppState, gated: bool) -> Result<Self, AppError> {
         let config_dir = state.config_dir.clone();
         let config = run_blocking(move || ConfigStore::load(&config_dir)).await?;
@@ -92,11 +91,12 @@ impl AdSession {
         }
     }
 
-    /// Учётные данные для LDAP-подключения (заимствуют поля сессии).
+    /// Credentials for the LDAP connection (borrows session fields).
     ///
-    /// Источник правды - сессия входа, а не черновик конфигурации:
-    /// смена режима в настройках не должна ронять текущую сессию.
-    /// Адрес валидируется конструктором [`DirectoryCredentials::new`].
+    /// The source of truth is the login session, not a configuration draft:
+    /// changing the mode in settings must not break the current session.
+    /// The address is validated by the [`DirectoryCredentials::new`]
+    /// constructor.
     pub fn credentials(&self) -> Result<DirectoryCredentials<'_>, AppError> {
         DirectoryCredentials::new(
             &self.config.ldap_url,
@@ -109,7 +109,7 @@ impl AdSession {
         )
     }
 
-    /// Режим аутентификации для диагностики (`ConnectionTest`).
+    /// Authentication mode for diagnostics (`ConnectionTest`).
     pub fn auth_mode(&self) -> AuthMode {
         if self.integrated {
             AuthMode::Integrated
@@ -120,27 +120,27 @@ impl AdSession {
         }
     }
 
-    /// Включён ли локальный аудит.
+    /// Whether local audit is enabled.
     pub fn audit_enabled(&self) -> bool {
         self.config.audit_enabled
     }
 }
 
-/// Режим аутентификации сессии для диагностики (`ConnectionTest.authMode`).
+/// Session authentication mode for diagnostics (`ConnectionTest.authMode`).
 ///
-/// Строковое представление - контракт с фронтендом: значения
-/// `"integrated"` / `"account"` / `"anonymous"` стабильны и не меняются.
+/// The string representation is a contract with the frontend: the values
+/// `"integrated"` / `"account"` / `"anonymous"` are stable and do not change.
 pub(crate) enum AuthMode {
-    /// Вход под текущей сессией Windows (SSO).
+    /// Login under the current Windows session (SSO).
     Integrated,
-    /// Явный вход по учётной записи и паролю.
+    /// Explicit login by account and password.
     Account,
-    /// До входа: анонимный режим.
+    /// Before login: anonymous mode.
     Anonymous,
 }
 
 impl AuthMode {
-    /// Строковая метка режима для фронтенда и логов.
+    /// Mode string label for the frontend and logs.
     pub fn as_str(&self) -> &'static str {
         match self {
             Self::Integrated => "integrated",
@@ -150,8 +150,8 @@ impl AuthMode {
     }
 }
 
-/// Журналирование события (если аудит включён). Ошибки записи глушатся:
-/// журнал - вспомогательный механизм, он не должен ломать основную операцию.
+/// Log an event (if audit is enabled). Write errors are swallowed: the log is
+/// an auxiliary mechanism and must not break the main operation.
 pub(crate) async fn write_audit(
     state: &AppState,
     enabled: bool,
@@ -168,12 +168,12 @@ pub(crate) async fn write_audit(
     .await;
 }
 
-/// Чтение guard'а сессии без паники на отравленном мьютексе.
+/// Read the session guard without panicking on a poisoned mutex.
 pub(crate) fn session_guard(state: &AppState) -> std::sync::MutexGuard<'_, Option<Session>> {
     state.session.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// Путь к папке данных (для команд, не нуждающихся в сессии).
+/// Path to the data folder (for commands that do not need a session).
 pub(crate) fn config_dir(state: &AppState) -> &Path {
     &state.config_dir
 }
@@ -183,7 +183,7 @@ mod tests {
     use super::*;
 
     #[test]
-    /// Строковые метки режимов - контракт с фронтендом (`authMode`).
+    /// Mode string labels are the frontend contract (`authMode`).
     fn auth_mode_labels_match_frontend_contract() {
         assert_eq!(AuthMode::Integrated.as_str(), "integrated");
         assert_eq!(AuthMode::Account.as_str(), "account");

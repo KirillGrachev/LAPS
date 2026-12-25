@@ -1,11 +1,11 @@
-//! Хранилище конфигурации: атомарная запись `config.json`.
+//! Configuration storage: atomic write of `config.json`.
 //!
-//! * `config.json` пишется атомарно (temp-файл + rename) - повреждение
-//!   невозможно даже при обрыве питания;
-//! * учётные данные в конфигурации НЕ хранятся вовсе: вход выполняется
-//!   при каждом запуске, пароль живёт только в памяти сессии процесса;
-//! * повреждённый конфиг не роняет приложение: делается резервная копия
-//!   `.corrupt` и используются значения по умолчанию.
+//! * `config.json` is written atomically (temp file + rename), so even
+//!   a power loss cannot corrupt it;
+//! * credentials are never stored in the config: login is performed on
+//!   every run, and the password lives only in the session process memory;
+//! * a corrupted config does not crash the app: a `.corrupt` backup is
+//!   made and default values are used.
 
 use std::fs;
 use std::io::Write;
@@ -25,13 +25,13 @@ const CONFIG_FILE: &str = "config.json";
 pub struct ConfigStore;
 
 impl ConfigStore {
-    /// Путь к `config.json` внутри папки данных приложения.
+    /// Path to `config.json` inside the application data folder.
     pub fn config_path(dir: &Path) -> PathBuf {
         dir.join(CONFIG_FILE)
     }
 
-    /// Загрузка конфигурации. Отсутствующий файл → значения по умолчанию,
-    /// повреждённый → бэкап `.corrupt` и значения по умолчанию.
+    /// Loads the configuration. Missing file -> default values;
+    /// corrupted file -> `.corrupt` backup and default values.
     pub fn load(dir: &Path) -> Result<AppConfig, AppError> {
         let path = Self::config_path(dir);
         let config = Self::load_from_disk(&path);
@@ -52,17 +52,16 @@ impl ConfigStore {
         };
         match serde_json::from_str::<AppConfig>(&content) {
             Ok(mut config) => {
-                // Безопасное значение по умолчанию: ldap:// всегда через
-                // StartTLS, даже если в старом конфиге флаг был выключен.
-                // Схема может быть записана в верхнем регистре - сравниваем
-                // без учёта регистра.
+                // Safe default: ldap:// always uses StartTLS, even if the
+                // flag was off in an old config. The scheme may be
+                // uppercase, so compare case-insensitively.
                 if config.ldap_url.to_ascii_lowercase().starts_with("ldap://") {
                     config.use_start_tls = true;
                 }
-                // Невалидный ldap_url (legacy `user:pass@host`, query/fragment)
-                // не используется: строка зануляется через zeroize, поле
-                // очищается, остальная конфигурация сохраняется. Значение URL
-                // в лог не пишется - там могут быть учётные данные.
+                // Invalid ldap_url (legacy `user:pass@host`, query/fragment)
+                // is not used: the string is zeroized, the field cleared, and
+                // the rest of the config kept. The URL value is not logged -
+                // it may contain credentials.
                 let url_reset = if config.ldap_url.trim().is_empty() {
                     false
                 } else {
@@ -76,10 +75,10 @@ impl ConfigStore {
                         }
                     }
                 };
-                // Прозрачная миграция: старый plaintext-конфиг сразу
-                // перезаписываем зашифрованным, чтобы он не оставался открытым;
-                // сброшенный URL перезаписываем тем же атомарным путём.
-                // Ошибку записи логируем и не роняем приложение.
+                // Transparent migration: an old plaintext config is
+                // immediately rewritten encrypted so it is not left open;
+                // a reset URL is rewritten via the same atomic path. A write
+                // error is logged and does not crash the app.
                 #[cfg(windows)]
                 if !was_encrypted || url_reset {
                     if let Err(error) = Self::write_atomic(path, &config) {
@@ -106,8 +105,8 @@ impl ConfigStore {
         }
     }
 
-    /// Валидация и атомарное сохранение конфигурации.
-    /// Возвращает нормализованную сохранённую конфигурацию.
+    /// Validates and atomically saves the configuration.
+    /// Returns the normalized saved configuration.
     pub fn save(dir: &Path, request: SaveConfigRequest) -> Result<AppConfig, AppError> {
         let path = Self::config_path(dir);
         let request = validate_request(request)?;
@@ -142,10 +141,10 @@ impl ConfigStore {
         let result = (|| -> Result<(), AppError> {
             let mut file = fs::File::create(&tmp)?;
             file.write_all(sealed.as_bytes())?;
-            // sync_all() перед rename: данные и метаданные на диск, иначе
-            // при обрыве питания rename может оставить пустой/неполный файл.
-            // Fsync каталога на Windows недоступен: File::open на папке даёт
-            // Access denied, поэтому синхронизируется только файл перед rename.
+            // sync_all() before rename: data and metadata must reach disk,
+            // otherwise a power loss may leave an empty/incomplete file after
+            // the rename. Directory fsync is unavailable on Windows (File::open
+            // on a folder gives Access denied), so only the file is synced.
             file.sync_all()?;
             fs::rename(&tmp, path)?;
             Ok(())
@@ -156,8 +155,8 @@ impl ConfigStore {
                 Ok(())
             }
             Err(e) => {
-                // На ошибке записи, sync или rename удаляем временный файл,
-                // чтобы не оставлять мусор в папке данных.
+                // On a write, sync or rename error, remove the temp file so
+                // no garbage is left in the data folder.
                 let _ = fs::remove_file(&tmp);
                 Err(e)
             }
@@ -169,9 +168,9 @@ impl ConfigStore {
 mod tests {
     use super::*;
 
-    /// Уникальный каталог для теста: удаляется при выходе из области
-    /// видимости, даже если тест упал по панике (ручной `remove_dir_all`
-    /// в конце теста при панике не выполняется, и каталоги накапливаются).
+    /// Unique test directory: removed on scope exit even if the test fails
+    /// with a panic (a manual `remove_dir_all` at the end of the test is
+    /// skipped on panic, and directories accumulate).
     struct TestDir(PathBuf);
 
     impl TestDir {
@@ -211,7 +210,7 @@ mod tests {
 
         let saved = ConfigStore::save(dir, request()).expect("save");
         assert_eq!(saved.ldap_url, "ldap://dc1.company.ru");
-        // ldap:// автоматически переводится на StartTLS.
+        // ldap:// is automatically switched to StartTLS.
         assert!(saved.use_start_tls);
 
         #[cfg(windows)]
@@ -228,8 +227,8 @@ mod tests {
     }
 
     #[test]
-    /// Повторное сохранение перезаписывает существующий файл (атомарный
-    /// temp+rename), а не падает с «file exists».
+    /// Saving again overwrites the existing file (atomic temp+rename)
+    /// instead of failing with "file exists".
     fn overwrites_existing_config() {
         let td = TestDir::new("overwrite");
         let dir = &td.0;
@@ -278,13 +277,13 @@ mod tests {
     }
 
     #[test]
-    /// write_atomic удаляет временный файл при ошибке rename:rename
-    /// (file -> directory) падает на Windows, поэтому write_atomic
-    /// возвращает Err и обяз removing config.json.tmp.
+    /// write_atomic removes the temp file when rename fails: rename
+    /// (file -> directory) fails on Windows, so write_atomic returns
+    /// Err and must remove config.json.tmp.
     fn write_atomic_cleans_temp_file_on_rename_failure() {
         let td = TestDir::new("cleanup");
         let dir = &td.0;
-        // config.json становится директорией - rename(file -> dir) fails.
+        // config.json becomes a directory - rename(file -> dir) fails.
         fs::create_dir(ConfigStore::config_path(dir)).unwrap();
 
         let config = AppConfig {
@@ -299,9 +298,9 @@ mod tests {
     }
 
     #[test]
-    /// Legacy-URL с учётными данными (`user:pass@host`) не используется:
-    /// ldap_url зануляется, остальные настройки сохраняются, файл
-    /// перезаписывается и открытого пароля в нём не остаётся.
+    /// Legacy URL with credentials (`user:pass@host`) is not used:
+    /// ldap_url is zeroized, other settings are preserved, the file is
+    /// rewritten and no plaintext password remains in it.
     fn legacy_credentials_url_reset_on_load() {
         let td = TestDir::new("cred");
         let dir = &td.0;
@@ -332,8 +331,8 @@ mod tests {
     }
 
     #[test]
-    /// Валидный URL не трогается: сохраняется как есть, ldap://
-    /// автоматически включает StartTLS.
+    /// A valid URL is left untouched: saved as is, ldap://
+    /// automatically enables StartTLS.
     fn valid_url_preserved_on_load() {
         let td = TestDir::new("valid");
         let dir = &td.0;
@@ -356,8 +355,9 @@ mod tests {
     }
 
     #[test]
-    /// Сброшенный URL перезаписывает файл даже если он уже был зашифрован:
-    /// старой строки в файле нет, на Windows файл зашифрован заново.
+    /// A reset URL rewrites the file even if it was already encrypted:
+    /// the old string is gone from the file, and on Windows the file is
+    /// encrypted again.
     fn reset_url_rewrites_file() {
         let td = TestDir::new("rewrite");
         let dir = &td.0;
@@ -381,9 +381,9 @@ mod tests {
     }
 
     #[test]
-    /// URL из одних пробелов не сбрасывается: trim().is_empty() коротко
-    /// замыкает ветку, а ensure_connection_config отклоняет такое значение
-    /// при подключении.
+    /// A whitespace-only URL is not reset: trim().is_empty() short-circuits
+    /// the branch, and ensure_connection_config rejects such a value on
+    /// connect.
     fn whitespace_url_not_reset_on_load() {
         let td = TestDir::new("whitespace");
         let dir = &td.0;

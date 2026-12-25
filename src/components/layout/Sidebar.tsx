@@ -32,7 +32,7 @@ export function Sidebar({ activeTab, setActiveTab, isMobileMenuOpen, closeMobile
     const navItemInactive =
         'px-[20px] py-[10px] flex items-center gap-[10px] text-foreground/50 hover:text-foreground hover:bg-foreground/5 text-ui-base font-bold uppercase tracking-normal cursor-pointer transition-all duration-300 border-l-[3px] border-transparent w-full text-left';
 
-    /** Краткое доменное имя из настроек - для статусной карточки. */
+    /** Short domain name derived from config, for the status card. */
     const displayDomain = (() => {
         if (config.baseDn) {
             const match = config.baseDn.match(/DC=([^,]+)/i);

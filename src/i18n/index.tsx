@@ -18,7 +18,7 @@ i18n.use(initReactI18next).init({
 
 export type Language = 'ru' | 'en';
 
-/** Опции интерполяции i18next ({{seconds}}, {{date}} и т.п.). */
+/** i18next interpolation options ({{seconds}}, {{date}}, etc.). */
 export type TranslateOptions = Record<string, unknown>;
 
 type Join<K, P> = K extends string | number
@@ -52,9 +52,8 @@ export const t = (key: TranslationKeys | string, options?: TranslateOptions) => 
 };
 
 /**
- * Применяет сохранённый язык к i18next и `<html lang>`.
- * Без этого выбор языка переживал сохранение в config.json, но сбрасывался
- * при перезапуске приложения.
+ * Applies the saved language to i18next and `<html lang>`; without this the
+ * language choice survives config.json but resets on app restart.
  */
 export function applyLanguage(language: string): void {
     const next: Language = language === 'en' ? 'en' : 'ru';

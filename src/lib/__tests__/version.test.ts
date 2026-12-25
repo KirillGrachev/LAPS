@@ -3,8 +3,8 @@ import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 
 /**
- * Единая версия продукта: package.json, Cargo.toml и tauri.conf.json
- * обязаны совпадать. Это ловит забытый bump перед релизом.
+ * Product version is a single invariant across package.json, Cargo.toml and tauri.conf.json.
+ * This test catches a forgotten bump before release.
  */
 function readVersion(path: string, pattern: RegExp): string {
     const content = readFileSync(resolve(process.cwd(), path), 'utf8');

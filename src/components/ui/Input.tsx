@@ -3,8 +3,8 @@ import { InputHTMLAttributes, forwardRef } from 'react';
 export type InputProps = InputHTMLAttributes<HTMLInputElement>;
 
 /**
- * Поле ввода как в PhoneBook: серый фон без рамки; фокус обозначается
- * мягким кольцом, чтобы не рисовать лишнюю обводку вокруг каждого поля.
+ * Input field styled like PhoneBook: gray background without a border; focus is
+ * indicated by a soft ring to avoid an extra outline around every field.
  */
 export const Input = forwardRef<HTMLInputElement, InputProps>(({ className = '', readOnly, ...props }, ref) => {
     const baseClasses =

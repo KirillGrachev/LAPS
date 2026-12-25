@@ -1,28 +1,29 @@
-//! Преобразования времени Active Directory.
+//! Active Directory time conversions.
 //!
-//! AD хранит моменты времени в формате **FILETIME**: число 100-наносекундных
-//! интервалов с 1 января 1601 г. UTC. В LAPS встречаются три его представления:
-//! * `ms-Mcs-AdmPwdExpirationTime` (legacy) и `msLAPS-PasswordExpirationTime`
-//!   (Windows LAPS) - **десятичная** строка, например `133600000000000000`;
-//! * поле `t` JSON-объекта `msLAPS-Password` - **шестнадцатеричная** строка
-//!   без префикса, например `1d8161b41c41cde` (см. MS LAPS schema reference).
+//! AD stores instants in **FILETIME** format: the number of 100-nanosecond
+//! intervals since 1601-01-01 UTC. Three representations of it appear in LAPS:
+//! * `ms-Mcs-AdmPwdExpirationTime` (legacy) and `msLAPS-PasswordExpirationTime`
+//!   (Windows LAPS) - **decimal** strings, e.g. `133600000000000000`;
+//! * the `t` field of the `msLAPS-Password` JSON object - a **hexadecimal**
+//!   string without prefix, e.g. `1d8161b41c41cde` (see the MS LAPS schema
+//!   reference).
 //!
-//! Фронтенд получает/отправляет время в RFC 3339 с локальным смещением
-//! (`2026-10-07T12:00:00+03:00`) и наивные локальные строки из datetime-пикера
+//! The frontend receives/sends time as RFC 3339 with a local offset
+//! (`2026-10-07T12:00:00+03:00`) and naive local strings from datetime pickers
 //! (`2026-10-07T12:00`).
 
 use time::format_description::{well_known::Rfc3339, StaticFormatDescription};
 use time::macros::format_description;
 use time::{Duration, OffsetDateTime, PrimitiveDateTime, UtcOffset};
 
-/// Разница между эпохой FILETIME (1601-01-01) и Unix-эпохой в 100-нс интервалах
-/// (11 644 473 600 секунд × 10⁷).
+/// Difference between the FILETIME epoch (1601-01-01) and the Unix epoch,
+/// in 100-ns intervals (11 644 473 600 seconds × 10⁷).
 const FILETIME_UNIX_EPOCH_DIFF: i64 = 116_444_736_000_000_000;
 const TICKS_PER_SECOND: i64 = 10_000_000;
 const NANOS_PER_TICK: u32 = 100;
 
-/// FILETIME -> UTC-момент. Отклоняет вырожденные значения (0, отрицательные,
-/// за пределами представимого диапазона).
+/// FILETIME -> UTC instant. Rejects degenerate values (0, negative,
+/// outside the representable range).
 pub fn filetime_to_utc(filetime: i64) -> Option<OffsetDateTime> {
     if filetime <= 0 {
         return None;
@@ -37,8 +38,8 @@ pub fn filetime_to_utc(filetime: i64) -> Option<OffsetDateTime> {
         .ok()
 }
 
-/// UTC-момент -> FILETIME. `None` при переполнении i64 (вырожденные даты
-/// у границ RepresentableDateTime).
+/// UTC instant -> FILETIME. `None` on i64 overflow (degenerate dates
+/// at the RepresentableDateTime boundaries).
 pub fn utc_to_filetime(datetime: OffsetDateTime) -> Option<i64> {
     datetime
         .unix_timestamp()
@@ -47,8 +48,8 @@ pub fn utc_to_filetime(datetime: OffsetDateTime) -> Option<i64> {
         .checked_add((datetime.nanosecond() / NANOS_PER_TICK) as i64)
 }
 
-/// Разбор десятичного FILETIME из строковых атрибутов AD.
-/// Пробелы и нецифровые хвосты не допускаются - только целое число.
+/// Parses a decimal FILETIME from AD string attributes.
+/// Surrounding whitespace is trimmed; anything non-numeric is rejected.
 pub fn parse_filetime_decimal(raw: &str) -> Option<i64> {
     let trimmed = raw.trim();
     if trimmed.is_empty() || !trimmed.bytes().all(|b| b.is_ascii_digit()) {
@@ -57,7 +58,7 @@ pub fn parse_filetime_decimal(raw: &str) -> Option<i64> {
     trimmed.parse::<i64>().ok()
 }
 
-/// Разбор шестнадцатеричного FILETIME (поле `t` в JSON `msLAPS-Password`).
+/// Parses a hexadecimal FILETIME (the `t` field in the `msLAPS-Password` JSON).
 pub fn parse_filetime_hex(raw: &str) -> Option<i64> {
     let trimmed = raw.trim().trim_start_matches("0x").trim_start_matches("0X");
     if trimmed.is_empty() || !trimmed.bytes().all(|b| b.is_ascii_hexdigit()) {
@@ -66,8 +67,8 @@ pub fn parse_filetime_hex(raw: &str) -> Option<i64> {
     i64::from_str_radix(trimmed, 16).ok()
 }
 
-/// Наивная локальная строка (`2026-10-07T12:00[:00]`) -> FILETIME.
-/// Неоднозначные/несуществующие локальные моменты (перевод часов) отклоняются.
+/// Naive local string (`2026-10-07T12:00[:00]`) -> FILETIME.
+/// Ambiguous/nonexistent local instants (clock changes) are rejected.
 pub fn parse_local_naive_to_filetime(raw: &str) -> Option<i64> {
     let trimmed = raw.trim();
     let formats = [
@@ -80,8 +81,8 @@ pub fn parse_local_naive_to_filetime(raw: &str) -> Option<i64> {
         .iter()
         .find_map(|f| PrimitiveDateTime::parse(trimmed, *f).ok())?;
 
-    // Проверяем смещения вокруг момента, а не только «наивный UTC»: иначе
-    // на переходе летнего времени можно получить сдвиг на час.
+    // Probe offsets around the instant instead of treating it as naive UTC;
+    // otherwise a daylight-saving transition can shift the result by an hour.
     let probe = naive.assume_utc();
     let mut offsets = Vec::new();
     for delta in [-Duration::hours(1), Duration::ZERO, Duration::hours(1)] {
@@ -113,26 +114,26 @@ pub fn parse_local_naive_to_filetime(raw: &str) -> Option<i64> {
     }
     candidates.sort_unstable();
     candidates.dedup();
-    // 0 - несуществующее время, 2 - неоднозначное: оба случая отклоняем.
+    // 0 - nonexistent time, 2 - ambiguous: both cases are rejected.
     (candidates.len() == 1)
         .then_some(candidates[0])
         .and_then(utc_to_filetime)
 }
 
-/// FILETIME -> RFC 3339 в локальном часовом поясе (контракт фронтенда).
+/// FILETIME -> RFC 3339 in the local timezone (frontend contract).
 pub fn filetime_to_rfc3339_local(filetime: i64) -> Option<String> {
     let utc = filetime_to_utc(filetime)?;
     let offset = UtcOffset::local_offset_at(utc).ok()?;
     utc.to_offset(offset).format(&Rfc3339).ok()
 }
 
-/// Текущий момент в FILETIME. Текущее время всегда в диапазоне FILETIME,
-/// поэтому переполнение здесь недостижимо.
+/// Current instant as FILETIME. Current time is always within the FILETIME
+/// range, so overflow is unreachable here.
 pub fn now_filetime() -> i64 {
     utc_to_filetime(OffsetDateTime::now_utc()).expect("текущее время всегда в диапазоне FILETIME")
 }
 
-/// Текущий момент в RFC 3339 с локальным смещением (для аудита).
+/// Current instant as RFC 3339 with local offset (for audit).
 pub fn now_rfc3339_local() -> String {
     let now = OffsetDateTime::now_local().unwrap_or_else(|_| OffsetDateTime::now_utc());
     now.format(&Rfc3339).unwrap_or_default()
@@ -141,7 +142,7 @@ pub fn now_rfc3339_local() -> String {
 const PRETTY_FORMAT: StaticFormatDescription =
     format_description!("[year]-[month]-[day] [hour]:[minute]:[second].[subsecond digits:3] [offset_hour sign:mandatory]:[offset_minute]");
 
-/// Читаемый вид времени аудита: `2026-10-05 13:42:07.123 +03:00`.
+/// Human-readable audit timestamp: `2026-10-05 13:42:07.123 +03:00`.
 pub fn pretty_timestamp(rfc: &str) -> String {
     let Ok(dt) = OffsetDateTime::parse(rfc, &Rfc3339) else {
         return rfc.to_string();
@@ -149,7 +150,7 @@ pub fn pretty_timestamp(rfc: &str) -> String {
     dt.format(PRETTY_FORMAT).unwrap_or_else(|_| rfc.to_string())
 }
 
-/// Читаемый вид -> RFC 3339 (для контракта UI).
+/// Human-readable view -> RFC 3339 (UI contract).
 pub fn machine_timestamp(pretty: &str) -> Option<String> {
     let dt = OffsetDateTime::parse(pretty, &PRETTY_FORMAT).ok()?;
     dt.format(format_description!(
@@ -158,7 +159,7 @@ pub fn machine_timestamp(pretty: &str) -> Option<String> {
     .ok()
 }
 
-/// Метка для имени gzip-архива аудита: `2026-10-05-134207`.
+/// Stamp for the audit gzip archive filename: `2026-10-05-134207`.
 pub fn archive_stamp_local() -> String {
     let now = OffsetDateTime::now_local().unwrap_or_else(|_| OffsetDateTime::now_utc());
     now.format(format_description!(
@@ -172,11 +173,11 @@ mod tests {
     use super::*;
     use time::macros::datetime;
 
-    /// Точное FILETIME из документации MS LAPS (`t` = `1d8161b41c41cde`).
+    /// Exact FILETIME from the MS LAPS documentation (`t` = `1d8161b41c41cde`).
     const MS_LAPS_REF_FILETIME: i64 = 0x1d8161b41c41cde;
 
     #[test]
-    /// 2023-04-11T00:00:00Z (день выхода Windows LAPS) - эталонное значение.
+    /// 2023-04-11T00:00:00Z (Windows LAPS release day) - reference value.
     fn converts_known_filetime_values() {
         let reference = datetime!(2023-04-11 00:00:00 UTC);
         let ft = utc_to_filetime(reference).expect("конвертация");
@@ -185,7 +186,7 @@ mod tests {
     }
 
     #[test]
-    /// Точность FILETIME - 100 нс; наносекундный остаток усекается.
+    /// FILETIME precision is 100 ns; the sub-100ns remainder is truncated.
     fn roundtrips_subsecond_precision() {
         let moment = datetime!(2026-10-05 12:34:56.1234567 UTC);
         let ft = utc_to_filetime(moment).expect("конвертация");
@@ -217,7 +218,7 @@ mod tests {
     }
 
     #[test]
-    /// Значение из документации MS LAPS: 1d8161b41c41cde.
+    /// Value from the MS LAPS documentation: 1d8161b41c41cde.
     fn parses_hex_filetime_strings() {
         let ft = parse_filetime_hex("1d8161b41c41cde").expect("hex parse");
         assert_eq!(ft, MS_LAPS_REF_FILETIME);
@@ -231,7 +232,7 @@ mod tests {
     }
 
     #[test]
-    /// Граница: i64::MAX разбирается точно, всё больше - отклоняется.
+    /// Boundary: i64::MAX parses exactly, anything larger is rejected.
     fn rejects_hex_filetime_overflow() {
         let max = format!("{:x}", i64::MAX);
         assert_eq!(parse_filetime_hex(&max), Some(i64::MAX));
@@ -240,21 +241,21 @@ mod tests {
     }
 
     #[test]
-    /// Форматы datetime-пикера и ручного ввода.
+    /// Formats from datetime pickers and manual input.
     fn parses_local_naive_datetime_strings() {
         assert!(parse_local_naive_to_filetime("2026-10-07T12:00").is_some());
         assert!(parse_local_naive_to_filetime("2026-10-07T12:00:30").is_some());
         assert!(parse_local_naive_to_filetime("2026-10-07 12:00").is_some());
         assert!(parse_local_naive_to_filetime("07.10.2026 12:00").is_none());
         assert!(parse_local_naive_to_filetime("2026-13-45T99:99").is_none());
-        // Несуществующая дата отклоняется на разборе формата, find_map
-        // не должен находить «похожий» формат.
+        // A nonexistent date is rejected during format parsing; find_map
+        // must not match a "similar" format.
         assert!(parse_local_naive_to_filetime("2026-02-31T12:00").is_none());
         assert!(parse_local_naive_to_filetime("2026-02-31 12:00:00").is_none());
     }
 
     #[test]
-    /// RFC 3339 с локальным смещением - date-fns parseISO читает его как есть.
+    /// RFC 3339 with local offset - date-fns parseISO reads it as-is.
     fn formats_expiration_for_frontend() {
         let ft = 133_256_448_000_000_000;
         let formatted = filetime_to_rfc3339_local(ft).expect("format");

@@ -8,7 +8,7 @@ import { useAuditLogs } from '../../hooks/useAuditLogs';
 import { formatLogTime } from '../../lib/format';
 import type { AuditAction } from '../../types';
 
-/** Цветовой код действия: успех - нейтральный, ошибка - красный, копирование - янтарный. */
+/** Color by action and result: error - red, copy - amber, rotate - blue, success - neutral/emerald. */
 function actionClasses(action: AuditAction, code: string): string {
     if (code !== 'OK') return 'text-red-500';
     switch (action) {
@@ -26,7 +26,7 @@ function actionClasses(action: AuditAction, code: string): string {
     }
 }
 
-/** Скелетон строк: держит ту же высоту, что и данные, без скачка layout. */
+/** Skeleton rows: keep the same height as data rows to avoid layout jumps. */
 function SkeletonRows() {
     return (
         <>
@@ -60,7 +60,7 @@ export function AuditTab() {
     const pendingScrollTop = useRef<number | null>(null);
     const wasLoading = useRef(false);
 
-    /** Смена страницы не должна дёргать прокрутку журнала. */
+    /** Page changes should not reset the log scroll position. */
     const goToPage = (index: number) => {
         pendingScrollTop.current = scrollRef.current?.scrollTop ?? null;
         setPage(index);

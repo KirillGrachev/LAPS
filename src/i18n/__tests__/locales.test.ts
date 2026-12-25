@@ -3,8 +3,8 @@ import { en } from '../en';
 import { ru } from '../ru';
 
 /**
- * Полнота локалей: набор ключей `ru` и `en` должен совпадать.
- * Иначе английский/русский интерфейс тихо уезжает в fallback.
+ * Locale completeness: the `ru` and `en` key sets must match, otherwise the
+ * UI silently falls back to the other language.
  */
 function keyPaths(value: unknown, prefix = ''): string[] {
     if (value === null || typeof value !== 'object') return [prefix];

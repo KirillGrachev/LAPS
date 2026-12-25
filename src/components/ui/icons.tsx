@@ -19,7 +19,7 @@ function createIcon(name: AppIconName, baseClassName?: string): IconComponent {
     };
 }
 
-/** Обводные управляющие иконки из набора PhoneBook. */
+/** Outlined control icons from the PhoneBook set. */
 function createStrokeIcon(children: ReactNode): IconComponent {
     return function StrokeIcon({ className = '', size, 'aria-label': ariaLabel, strokeWidth = 2 }: AppIconProps) {
         return (
@@ -44,7 +44,7 @@ function createStrokeIcon(children: ReactNode): IconComponent {
     };
 }
 
-// Иконки, которые уже есть в наборе PhoneBook.
+// Icons already present in the PhoneBook set.
 export const ArrowLeft = createIcon('arrow-left');
 export const ArrowRight = createIcon('arrow-right');
 export const Monitor = createIcon('monitor');
@@ -55,12 +55,12 @@ export const Settings = createIcon('settings');
 export const ShieldAlert = createIcon('shield-alert');
 export const Sun = createIcon('sun');
 
-// Совместимые имена: в PhoneBook это те же иконки.
+// Compatibility aliases: same icons as in PhoneBook.
 export const RefreshCw = Refresh;
 export const RefreshCcw = Refresh;
 export const Info = createIcon('help');
 
-// Управляющие иконки PhoneBook.
+// PhoneBook control icons.
 export const Check = createStrokeIcon(<polyline points="20 6 9 17 4 12" />);
 export const ChevronDown = createStrokeIcon(<polyline points="6 9 12 15 18 9" />);
 export const ChevronLeft = createStrokeIcon(<polyline points="15 18 9 12 15 6" />);
@@ -75,8 +75,8 @@ export const X = createStrokeIcon(
     </>,
 );
 
-// Крупные функциональные иконки: рисуем stroke-SVG, а не CSS-маску,
-// чтобы они оставались чёткими на маленьком размере.
+// Large functional icons: stroke-SVG instead of a CSS mask keeps them
+// crisp at small sizes.
 export const Copy = createStrokeIcon(
     <>
         <rect x="9" y="9" width="11" height="11" rx="2" />
@@ -123,7 +123,7 @@ export const XCircle = createStrokeIcon(
     </>,
 );
 
-// Дополнительные иконки из присланного листа.
+// Additional icons from the provided sheet.
 export const AlertTriangle = createIcon('alert-triangle');
 export const ArrowBigUp = createIcon('arrow-big-up');
 export const FolderOpen = createIcon('folder-open');

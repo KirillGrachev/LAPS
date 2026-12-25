@@ -1,14 +1,14 @@
-//! Установка соединения и аутентификация (StartTLS/LDAPS, GSSAPI/SSPI).
+//! Connection setup and authentication (StartTLS/LDAPS, GSSAPI/SSPI).
 //!
-//! Режимы аутентификации (по убыванию приоритета):
-//! 1. **Интегрированная** - SASL GSSAPI под текущей сессией Windows
-//!    (Kerberos/NTLM через SSPI). Пароль не вводится и не хранится:
-//!    инженер работает под своей доменной учёткой, права чтения
-//!    LAPS-атрибутов делегируются группе поддержки на стороне AD.
-//! 2. **Простой bind** - учётная запись, введённая на экране входа
-//!    (DN/UPN/sAMAccountName + пароль из памяти сессии).
-//! 3. **Анонимный** - только если учётка не задана (современные домены
-//!    анонимный поиск запрещают; ошибка классифицируется в `errors.rs`).
+//! Authentication modes (in descending priority):
+//! 1. **Integrated** - SASL GSSAPI under the current Windows session
+//!    (Kerberos/NTLM via SSPI). No password is entered or stored: the
+//!    engineer works under their own domain account, and read access to
+//!    LAPS attributes is delegated to the support group on the AD side.
+//! 2. **Simple bind** - the account entered on the login screen
+//!    (DN/UPN/sAMAccountName + password from session memory).
+//! 3. **Anonymous** - only if no account is set (modern domains forbid
+//!    anonymous search; the error is classified in `errors.rs`).
 
 use ldap3::{LdapConnAsync, LdapConnSettings};
 use tracing::{debug, info};
@@ -23,8 +23,8 @@ pub(super) fn non_empty(value: &str) -> Option<&str> {
     (!trimmed.is_empty()).then_some(trimmed)
 }
 
-/// Схема LDAP-URL: `Ldap` - открытый транспорт (порт 389), требует StartTLS;
-/// `Ldaps` - TLS на уровне сокета (порт 636).
+/// LDAP URL scheme: `Ldap` - plaintext transport (port 389), requires StartTLS;
+/// `Ldaps` - TLS at the socket level (port 636).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Scheme {
     Ldap,
@@ -40,7 +40,7 @@ impl Scheme {
     }
 }
 
-/// Разбирает схему URL без учёта регистра; возвращает схему и остаток после `://`.
+/// Parses the URL scheme case-insensitively; returns the scheme and the rest after `://`.
 fn split_scheme(url: &str) -> Option<(Scheme, &str)> {
     let (scheme, rest) = url.split_once("://")?;
     match scheme.to_ascii_lowercase().as_str() {
@@ -50,14 +50,14 @@ fn split_scheme(url: &str) -> Option<(Scheme, &str)> {
     }
 }
 
-/// Подготовленный план подключения: нормализованный URL и решение о StartTLS.
+/// Prepared connection plan: normalized URL and the StartTLS decision.
 ///
-/// Решение о StartTLS принимает `TransportPlan`, а не вызывающий код:
-/// для `ldap://` расширение включается автоматически (иначе пароль шёл бы
-/// по открытому каналу), для `ldaps://` оно не нужно - транспорт уже шифрован.
-/// Флаг `use_start_tls` из конфигурации здесь не читается: валидация и
-/// загрузка конфига принудительно включают его для `ldap://`
-/// (см. `validate_request`, `store::load_from_disk`).
+/// The StartTLS decision is made by `TransportPlan`, not the caller: for
+/// `ldap://` the extension is enabled automatically (otherwise the password
+/// would travel in plaintext), for `ldaps://` it is not needed - the
+/// transport is already encrypted. The `use_start_tls` config flag is not
+/// read here: validation and config loading force it on for `ldap://`
+/// (see `validate_request`, `store::load_from_disk`).
 struct TransportPlan {
     url: String,
     start_tls: bool,
@@ -70,16 +70,16 @@ impl TransportPlan {
             AppError::Validation("Адрес сервера должен начинаться с ldap:// или ldaps://".into())
         })?;
         let start_tls = scheme == Scheme::Ldap;
-        // Защитная инвариация: план всегда зашифрован (ldaps:// или ldap:// + StartTLS).
-        // Схема сравнивается в нижнем регистре: URL может прийти как `LDAP://DC1`.
+        // Defensive invariant: the plan is always encrypted (ldaps:// or ldap:// + StartTLS).
+        // The scheme is compared lowercased: the URL may arrive as `LDAP://DC1`.
         if !is_secure_transport(&url.to_ascii_lowercase(), start_tls) {
             return Err(AppError::LdapInsecure(format!(
                 "{url}: соединение не шифруется. Используйте ldaps://<dc>:636 \
                  или StartTLS (Настройки → Active Directory)."
             )));
         }
-        // Схема нормализуётся к нижнему регистру: сессия может прийти
-        // из старого config.json с `LDAP://DC1`.
+        // The scheme is normalized to lowercase: the session may come from
+        // an old config.json with `LDAP://DC1`.
         Ok(Self {
             url: format!("{}://{rest}", scheme.as_str()),
             start_tls,
@@ -87,9 +87,9 @@ impl TransportPlan {
     }
 }
 
-/// Открывает LDAP-соединение с заданными настройками.
+/// Opens an LDAP connection with the given settings.
 ///
-/// Драйвер соединения должен жить всё время работы с LDAP.
+/// The connection driver must stay alive for the whole duration of LDAP work.
 pub(super) async fn connect(
     credentials: &DirectoryCredentials<'_>,
 ) -> Result<ldap3::Ldap, AppError> {
@@ -115,16 +115,16 @@ pub(super) async fn connect(
     Ok(ldap)
 }
 
-/// Шифруется ли транспорт: `ldaps://` или `ldap://` + StartTLS.
+/// Whether the transport is encrypted: `ldaps://` or `ldap://` + StartTLS.
 fn is_secure_transport(url: &str, use_start_tls: bool) -> bool {
     url.starts_with("ldaps://") || (url.starts_with("ldap://") && use_start_tls)
 }
 
-/// Извлекает FQDN хоста из LDAP-URL (нужен для SPN `ldap/<fqdn>` в GSSAPI).
+/// Extracts the host FQDN from an LDAP URL (needed for the `ldap/<fqdn>` SPN in GSSAPI).
 ///
-/// Возвращает `None`, если URL нельзя разобрать в хост: нет схемы, пустой
-/// хост или userinfo (`user:pass@host`) - ldap3 их не поддерживает, и
-/// GSSAPI-привязка под таким SPN гарантированно провалится.
+/// Returns `None` if the URL cannot be parsed into a host: no scheme, empty
+/// host, or userinfo (`user:pass@host`) - ldap3 does not support them, and
+/// a GSSAPI bind under such an SPN is guaranteed to fail.
 #[cfg(any(windows, test))]
 pub(super) fn extract_host_fqdn(url: &str) -> Option<String> {
     let (_, authority) = url.split_once("://")?;
@@ -143,9 +143,9 @@ pub(super) fn extract_host_fqdn(url: &str) -> Option<String> {
     Some(host.to_string())
 }
 
-/// Аутентификация соединения. Возвращает длительность bind, мс.
+/// Authenticates the connection. Returns the bind duration in milliseconds.
 ///
-/// На Windows - Kerberos/NTLM-билет текущего вошедшего в систему пользователя (SSPI).
+/// On Windows - the Kerberos/NTLM ticket of the currently logged-in user (SSPI).
 pub(super) async fn bind(
     ldap: &mut ldap3::Ldap,
     credentials: &DirectoryCredentials<'_>,

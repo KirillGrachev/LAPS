@@ -13,7 +13,7 @@ export interface ExpirationFormProps {
     onRotate: (mode: 'now' | 'at', localDateTime?: string) => void;
 }
 
-/** Значение по умолчанию: +7 дней, 12:00 (локальная строка YYYY-MM-DDTHH:mm). */
+/** Default value: +7 days, 12:00 (local string YYYY-MM-DDTHH:mm). */
 function defaultDateTime(): string {
     const d = new Date();
     d.setDate(d.getDate() + 7);
@@ -23,10 +23,10 @@ function defaultDateTime(): string {
 }
 
 /**
- * Управление сроком действия пароля LAPS:
- * * «Сменить пароль сейчас» - сброс срока (агент сгенерирует новый пароль
- *   при следующем применении политики), с диалогом подтверждения;
- * * «Изменить срок» - запись конкретной даты (продление).
+ * Controls the LAPS password expiration:
+ * * "Rotate now" - resets the expiration (the agent generates a new password
+ *   on the next policy application), with a confirmation dialog;
+ * * "Change expiration" - writes a specific date (extension).
  */
 export function ExpirationForm({ result, isRotating, rotationKind, onRotate }: ExpirationFormProps) {
     const { t } = useTranslation();

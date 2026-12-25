@@ -1,10 +1,10 @@
-//! Сервис входа: бизнес-логика аутентификации отделена от команды.
+//! Login service: authentication business logic is separate from the command.
 //!
-//! Вход выполняется при каждом запуске приложения: явная учётная запись
-//! (простой bind) или под текущей сессией Windows (SASL GSSAPI/SSPI,
-//! только Windows-сборки). Учётные данные живят только в памяти процесса:
-//! сервис проверяет аргументы, строит DirectoryCredentials, открывает
-//! сессию, разbind'ит соединение и формирует actor для сессии и аудита.
+//! Login happens on every app start: explicit account (simple bind) or the
+//! current Windows session (SASL GSSAPI/SSPI, Windows builds only).
+//! Credentials live only in process memory: the service validates arguments,
+//! builds DirectoryCredentials, opens a session, unbinds the connection and
+//! forms the actor for the session and audit.
 
 use ldap3::Ldap;
 use zeroize::Zeroizing;
@@ -15,7 +15,7 @@ use crate::services::audit::current_actor;
 use crate::services::config::AppConfig;
 use crate::services::ldap::{open_session, DirectoryCredentials};
 
-/// Итог аутентификации: actor и учётные данные явного входа для сессии.
+/// Authentication result: actor and explicit-login credentials for the session.
 pub struct AuthOutcome {
     pub actor: String,
     pub integrated: bool,
@@ -23,15 +23,15 @@ pub struct AuthOutcome {
     pub password: Option<Zeroizing<String>>,
 }
 
-/// Аутентификация при входе в приложение.
+/// Authentication on app login.
 ///
-/// * `sso = true`: SASL GSSAPI bind под текущей сессией Windows
-///   (только Windows-сборки); аргументы учётки игнорируются;
-/// * иначе: обязательные `account` (DN / UPN / `DOMAIN\user`) и `password`,
-///   простой bind; секрет остаётся только в памяти процесса.
+/// * `sso = true`: SASL GSSAPI bind under the current Windows session
+///   (Windows builds only); account arguments are ignored;
+/// * otherwise: required `account` (DN / UPN / `DOMAIN\user`) and `password`,
+///   simple bind; the secret stays only in process memory.
 ///
-/// `machine_name` - имя машины из `std::env::var("COMPUTERNAME")`
-/// команды: actor явного входа строится как `{account}@{machine}`.
+/// `machine_name` - the machine name from the command's
+/// `std::env::var("COMPUTERNAME")`: the explicit-login actor is `{account}@{machine}`.
 pub async fn authenticate(
     config: &AppConfig,
     account: Option<String>,
@@ -80,9 +80,9 @@ pub async fn authenticate(
     }
 }
 
-/// Единая точка сборки учётных данных: режимы входа различаются только
-/// парой `bind_dn`/`password` и флагом интегрированной аутентификации.
-/// Адрес валидируется конструктором [`DirectoryCredentials::new`].
+/// Single point of credential assembly: login modes differ only by the
+/// `bind_dn`/`password` pair and the integrated-auth flag.
+/// The address is validated by [`DirectoryCredentials::new`].
 fn build_credentials<'a>(
     config: &'a AppConfig,
     bind_dn: Option<&'a str>,
@@ -100,7 +100,7 @@ fn build_credentials<'a>(
     )
 }
 
-/// Учётная запись явного входа: обязательна, пробелы по краям отбрасываются.
+/// Explicit-login account: required, whitespace at the edges is trimmed.
 fn validate_account(account: Option<String>) -> Result<String, AppError> {
     account
         .map(|value| value.trim().to_string())
@@ -108,14 +108,14 @@ fn validate_account(account: Option<String>) -> Result<String, AppError> {
         .ok_or_else(|| AppError::Validation("Укажите учётную запись".into()))
 }
 
-/// Пароль явного входа: обязателен, пустая строка - отказ.
+/// Explicit-login password: required, empty string is rejected.
 fn validate_password(password: Option<Zeroizing<String>>) -> Result<Zeroizing<String>, AppError> {
     password
         .filter(|value| !value.is_empty())
         .ok_or_else(|| AppError::Validation("Укажите пароль".into()))
 }
 
-/// Actor явного входа: `{account}@{machine}` либо просто учётная запись.
+/// Explicit-login actor: `{account}@{machine}` or just the account.
 fn explicit_actor(account: &str, machine_name: Option<&str>) -> String {
     match machine_name {
         Some(machine) => format!("{account}@{machine}"),
@@ -123,8 +123,8 @@ fn explicit_actor(account: &str, machine_name: Option<&str>) -> String {
     }
 }
 
-/// Разорвать соединение после bind. Ошибка unbind не ломает вход, но не
-/// игнорируется молча: логируется для диагностики (без секретов).
+/// Unbind after login. An unbind error does not break login but is not
+/// silently ignored: it is logged for diagnostics (without secrets).
 async fn log_unbind_error(ldap: &mut Ldap) {
     if let Err(error) = ldap.unbind().await {
         tracing::warn!(%error, "не удалось разорвать LDAP-соединение после входа");
@@ -136,7 +136,6 @@ mod tests {
     use super::*;
 
     #[test]
-    /// Валидация явного входа: пустая/пробельная учётка и пустой пароль - отказ.
     fn validation_rejects_empty_account_and_password() {
         for account in [None, Some(String::new()), Some("   ".to_string())] {
             let Err(AppError::Validation(message)) = validate_account(account) else {
@@ -159,14 +158,12 @@ mod tests {
     }
 
     #[test]
-    /// Учётная запись обрезается по краям, непустая проходит валидацию.
     fn account_is_trimmed_on_validation() {
         let account = validate_account(Some("  user@corp  ".to_string())).unwrap();
         assert_eq!(account, "user@corp");
     }
 
     #[test]
-    /// Actor явного входа: `{account}@{machine}` либо просто учётная запись.
     fn explicit_actor_appends_machine_name() {
         assert_eq!(explicit_actor("user", Some("WS01")), "user@WS01");
         assert_eq!(explicit_actor("user", None), "user");

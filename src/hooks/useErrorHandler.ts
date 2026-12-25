@@ -2,15 +2,13 @@ import { useTranslation } from '../i18n/index.tsx';
 import { toIpcError } from '../lib/ipc';
 
 /**
- * Человекочитаемое сообщение об ошибке бэкенда.
+ * Human-readable backend error message.
  *
- * Стратегия: бэкенд отдаёт `{ code, message }`, где `message` - подробный
- * **русский** текст (продукт RU-first) с контекстом (имена, адреса, коды AD).
- * * В русской локали показываем `message` как есть - он богаче общего
- *   перевода кода;
- * * В английской локали берём перевод `errors.<CODE>`, а `message`
- *   используется как fallback для неизвестных кодов.
- * К переводу кода добавляются технические подробности, если бэкенд их передал.
+ * The backend returns `{ code, message }`, where `message` is detailed Russian
+ * text (RU-first product) with context (names, addresses, AD codes). In the
+ * Russian locale it is shown as is — richer than a generic code translation.
+ * In other locales the `errors.<CODE>` translation is used, with `message`
+ * as the fallback for unknown codes.
  */
 export function useErrorHandler() {
     const { t, language } = useTranslation();
@@ -21,7 +19,7 @@ export function useErrorHandler() {
             const key = `errors.${ipcError.code}`;
             const translated = t(key);
             if (translated !== key) {
-                // details приходят с бэкенда по-русски; в EN-локали их не подмешиваем.
+                // details arrive from the backend in Russian; do not append them in the EN locale.
                 return translated;
             }
         }

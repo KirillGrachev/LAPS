@@ -88,7 +88,7 @@ interface AppIconProps {
     size?: number | string;
 }
 
-/** Иконка из набора PhoneBook; цвет наследуется от текста через currentColor. */
+/** Icon from the PhoneBook set; color follows the text color via currentColor. */
 export function AppIcon({ name, className = '', label, size }: AppIconProps) {
     const style = {
         WebkitMaskImage: `url("${ICONS[name]}")`,

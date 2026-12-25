@@ -4,10 +4,10 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 /**
- * npm не ставит node_modules сам по себе, а исходники передаются без него.
- * Поэтому перед dev/build проверяем, что установлены именно те пакеты,
- * которые нужны командам: vite и Tauri CLI. Если их нет — один раз
- * выполняем npm ci и продолжаем.
+ * npm does not install node_modules on its own, and sources are shipped without it.
+ * So before dev/build we check that the packages needed by those commands
+ * are installed: vite and Tauri CLI. If they are missing, we run
+ * npm ci once and continue.
  */
 const root = dirname(dirname(fileURLToPath(import.meta.url)));
 const required = [

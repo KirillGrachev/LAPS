@@ -4,8 +4,8 @@ interface LogoProps {
 }
 
 /**
- * Логотип приложения - бренд-иконка KMAruda LAPS (public/app-icon.png),
- * единая во всех местах: сайдбар, «О программе», окно, установщик.
+ * App logo — KMAruda LAPS brand icon (public/app-icon.png), used consistently
+ * everywhere: sidebar, About dialog, window, installer.
  */
 export function Logo({ className = '', size = 'md' }: LogoProps) {
     const sizeClasses = {

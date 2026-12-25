@@ -16,8 +16,8 @@ function resolveTheme(theme: Theme): 'light' | 'dark' {
 }
 
 /**
- * Тема полностью управляется конфигурацией бэкенда (`config.theme`):
- * смена темы в настройках сохраняет конфиг и применяется здесь.
+ * Theme is fully driven by backend config (`config.theme`): a change in
+ * settings persists the config, which is applied here.
  */
 export function ThemeProvider({ children }: { children: React.ReactNode }) {
     const { config, isLoaded } = useConfig();
@@ -26,7 +26,7 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
     const isInitialMount = useRef(true);
     const transitionTimer = useRef<number | undefined>(undefined);
 
-    /** Мгновенно применяет тему до сохранения конфига. */
+    /** Applies the theme instantly, before the config is saved. */
     const previewTheme = (next: Theme) => {
         const root = window.document.documentElement;
         const nextResolved = resolveTheme(next);
@@ -71,9 +71,9 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
         return () => mediaQuery.removeEventListener('change', handleChange);
     }, [theme, isLoaded]);
 
-    // Очистка таймера перехода только при размонтировании: cleanup основного
-    // эффекта ломал бы связку preview -> save (после сохранения конфига
-    // класс theme-transitioning оставался бы навсегда).
+    // Transition timer cleanup only on unmount: cleaning up the main effect
+    // would break the preview -> save flow (theme-transitioning would stay
+    // forever after the config is saved).
     useEffect(() => () => window.clearTimeout(transitionTimer.current), []);
 
     return <ThemeContext.Provider value={{ theme, resolvedTheme, previewTheme }}>{children}</ThemeContext.Provider>;

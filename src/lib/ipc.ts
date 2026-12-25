@@ -4,23 +4,23 @@ import { system } from './system';
 import { mockInvoke, mockResetSession, setMockTestMode } from './mockIpc';
 
 /**
- * Универсальный адаптер команд Tauri IPC.
+ * Unified adapter for Tauri IPC commands.
  *
- * В среде Tauri делегирует вызов функции `invoke`; в браузерной среде
- * разработки (`npm run dev` без Tauri) переключается на мок-реализацию,
- * чтобы интерфейс можно было разрабатывать и ревьюить без домена.
+ * In a Tauri environment it delegates to `invoke`; in the browser dev
+ * environment (`npm run dev` without Tauri) it switches to the mock
+ * implementation so the UI can be developed and reviewed without the domain.
  *
- * Тестовый режим (настройка `testMode`) включает демо-данные и внутри
- * desktop-сборки: доменные команды обслуживает мок, а конфигурация и
- * системные команды продолжают ходить на бэкенд - флаг переживает
- * перезапуск и его всегда можно выключить обратно.
+ * Test mode (the `testMode` setting) enables demo data inside the desktop
+ * build as well: domain commands are served by the mock, while config and
+ * system commands still go to the backend. The flag survives restarts and
+ * can always be turned back off.
  */
 
 /**
- * Команды, которые даже в тестовом режиме выполняются по-настоящему:
- * конфигурация (иначе флаг не сохранить), окружение, открытие внешних
- * ссылок и буфер обмена (он должен работать через Rust, а не через WebView).
- * Журнал и файловая папка в тестовом режиме - демонстрационные.
+ * Commands that run for real even in test mode: config (otherwise the
+ * flag cannot be saved), environment, opening external links and the
+ * clipboard (it must go through Rust, not WebView). In test mode the
+ * audit log and the file folder are demo.
  */
 const ALWAYS_REAL = new Set([
     'load_config',
@@ -33,7 +33,7 @@ const ALWAYS_REAL = new Set([
     'clear_clipboard_if_equals',
 ]);
 
-/** Активен ли тестовый режим; синхронизируется из конфигурации. */
+/** Whether test mode is active; synced from config. */
 let testModeActive = false;
 
 export function setTestModeActive(value: boolean): void {
@@ -46,9 +46,9 @@ export function isTestModeActive(): boolean {
 }
 
 /**
- * Чистое правило маршрутизации команды: мок или настоящий бэкенд.
- * Вынесено для unit-тестов; вне Tauri (браузерная разработка) всё
- * обслуживает мок, как и раньше.
+ * Pure command routing rule: mock or real backend.
+ * Extracted for unit tests; outside Tauri (browser dev) everything is
+ * served by the mock, as before.
  */
 export function shouldUseMock(cmd: string, env: { tauri: boolean; dev: boolean; testMode: boolean }): boolean {
     if (!env.tauri) return env.dev;
@@ -68,9 +68,9 @@ export async function tauriInvoke<T>(cmd: string, args?: Record<string, unknown>
 }
 
 /**
- * Сброс аутентификации обоих транспортов при переключении тестового режима:
- * живая сессия бэкенда и демо-сессия стираются, приложение возвращает
- * пользователя ко входу под актуальный режим данных.
+ * Drops authentication of both transports when test mode switches:
+ * the live backend session and the demo session are cleared, so the app
+ * returns the user to login under the current data mode.
  */
 export async function dropAllSessions(): Promise<void> {
     mockResetSession();
@@ -79,12 +79,12 @@ export async function dropAllSessions(): Promise<void> {
             const { invoke } = await import('@tauri-apps/api/core');
             await invoke('logout');
         } catch {
-            // Бэкенд мог уже завершиться; локальную сессию всё равно сбрасываем.
+            // Backend may have already exited; still reset the local session.
         }
     }
 }
 
-/** Признак структурированной ошибки бэкенда ({ code, message }). */
+/** Structured backend error ({ code, message }). */
 export function isIpcError(value: unknown): value is IpcError {
     return (
         typeof value === 'object' &&
@@ -97,8 +97,8 @@ export function isIpcError(value: unknown): value is IpcError {
 }
 
 /**
- * Нормализует любое исключение invoke к `{ code, message }`.
- * Код неизвестен - `UNKNOWN`, сообщение - строковое представление.
+ * Normalizes any invoke exception to `{ code, message }`.
+ * Unknown code becomes `UNKNOWN`; the message is the string representation.
  */
 export function toIpcError(err: unknown): IpcError {
     if (isIpcError(err)) {

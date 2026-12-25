@@ -22,13 +22,13 @@ const ROW_HEIGHT = 46;
 const MAX_ROWS = 5;
 
 /**
- * Кастомный выпадающий список в стиле приложения.
+ * Custom dropdown styled to match the app.
  *
- * Нативный `<select>` в WebView2 рисует ОС-попап, чуждый интерфейсу
- * продукта; здесь список - popover с токенами темы. Рендерится через
- * portal с `position: fixed`, шириной по якорю, клампом по краям окна
- * и флипом вверх - не растягивает скролл и не выходит за форму приложения.
- * Шеврон отстоит от края поля на 12px, значение и пункты центрированы.
+ * Native `<select>` in WebView2 draws an OS popup that clashes with the
+ * product UI, so the list is a popover with theme tokens. Rendered via a
+ * portal with `position: fixed`, anchor-based width, clamped to the window
+ * edges and flipped upward so it neither stretches the scroll nor overflows
+ * the app window.
  */
 export function Select<T extends string | number>({
     value,
@@ -55,15 +55,15 @@ export function Select<T extends string | number>({
     const selected = options[selectedIndex];
     const optionId = (index: number) => `${listId}-option-${index}`;
 
-    // При смене списка или выбранного значения activeIndex должен следовать
-    // за реально выбранным пунктом, иначе индекс устаревает и выходит за
-    // пределы options. При открытии списка не трогаем: клавиши ArrowDown/
-    // ArrowUp задают собственный стартовый индекс сами.
+    // When the options list or the selected value changes, activeIndex must
+    // follow the actually selected item, otherwise the index goes stale and
+    // falls out of range. On open it is left untouched: ArrowDown/ArrowUp set
+    // their own starting index.
     useEffect(() => {
         setActiveIndex(selectedIndex);
     }, [options, value, selectedIndex]);
 
-    // После закрытия активный пункт возвращается к выбранному.
+    // After closing, the active item returns to the selected one.
     useEffect(() => {
         if (!open) setActiveIndex(selectedIndex);
     }, [open, selectedIndex]);

@@ -11,15 +11,11 @@ interface ConfirmDialogProps {
     cancelLabel: string;
     onConfirm: () => void;
     onCancel: () => void;
-    /** Опасное действие - красная кнопка подтверждения. */
+    /** Dangerous action - red confirm button. */
     danger?: boolean;
     busy?: boolean;
 }
 
-/**
- * Лёгкий диалог подтверждения: мягкое появление/закрытие, без резкой
- * подмены содержимого.
- */
 export function ConfirmDialog({
     open,
     title,
@@ -37,8 +33,8 @@ export function ConfirmDialog({
     const busyRef = useRef(busy);
     const onCancelRef = useRef(onCancel);
 
-    // busy и onCancel меняются независимо от open; держим свежие значения в
-    // refs, чтобы не перезапускать эффект фокуса и не сбрасывать позицию.
+    // busy and onCancel change independently of open; keep fresh values in
+    // refs so the focus effect is not re-run and the position is not reset.
     useEffect(() => {
         busyRef.current = busy;
         onCancelRef.current = onCancel;

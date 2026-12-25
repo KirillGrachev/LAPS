@@ -1,12 +1,12 @@
-//! Классификация ошибок LDAP: отказ аутентификации AD, анонимный поиск,
-//! сетевые сбои, отказ в доступе к атрибутам. Тексты сообщений - подсказки
-//! пользователю (инженеру поддержки), а не сырые коды протокола.
+//! LDAP error classification: AD authentication failures, anonymous search,
+//! network failures, attribute access denials. Message texts are hints for
+//! the user (a support engineer), not raw protocol codes.
 
 use ldap3::LdapError;
 
 use crate::error::AppError;
 
-/// Коды результата LDAP-операций (RFC 4511 / MS-AD).
+/// LDAP operation result codes (RFC 4511 / MS-AD).
 pub(super) const RC_OPERATIONS_ERROR: u32 = 1;
 pub(super) const RC_INSUFFICIENT_ACCESS: u32 = 50;
 pub(super) const RC_INVALID_CREDENTIALS: u32 = 49;
@@ -14,12 +14,12 @@ pub(super) const RC_UNAVAILABLE: u32 = 52;
 pub(super) const RC_BUSY: u32 = 51;
 pub(super) const RC_NO_SUCH_OBJECT: u32 = 32;
 
-/// Маркеры в текстах ошибок AD: код причины и признаки анонимного поиска.
+/// Markers in AD error texts: reason code and anonymous-search signs.
 const AD_DATA_MARKER: &str = "data ";
 const MARKER_BIND: &str = "bind";
 const MARKER_DSID: &str = "DSID";
 
-/// Маркеры ошибок TLS/SSL в текстах транспортных сбоев.
+/// TLS/SSL error markers in transport failure texts.
 const TLS_MARKERS: [&str; 3] = ["tls", "ssl", "certificate"];
 
 fn is_tls_error(text: &str) -> bool {
@@ -28,8 +28,8 @@ fn is_tls_error(text: &str) -> bool {
         .any(|marker| contains_ignore_ascii_case(text, marker))
 }
 
-/// Поиск подстроки без учёта регистра для ASCII-маркеров: без аллокации
-/// нижнего регистра, совпадение с `to_lowercase().contains` для ASCII-игл.
+/// Case-insensitive substring search for ASCII markers: no lowercase
+/// allocation, equivalent to `to_lowercase().contains` for ASCII needles.
 fn contains_ignore_ascii_case(haystack: &str, needle: &str) -> bool {
     needle.len() <= haystack.len()
         && haystack
@@ -38,11 +38,11 @@ fn contains_ignore_ascii_case(haystack: &str, needle: &str) -> bool {
             .any(|window| window.eq_ignore_ascii_case(needle.as_bytes()))
 }
 
-/// Классификация кода результата поисковой/модифицирующей операции.
+/// Classification of a search/modifying operation result code.
 ///
-/// Самый частый случай в боевых доменах: `rc=1` (operationsError) с текстом
-/// «a successful bind must be completed» - сервер запрещает анонимный поиск.
-/// Превращаем это в понятное указание заполнить учётную запись.
+/// The most common case in production domains: `rc=1` (operationsError) with
+/// the text "a successful bind must be completed" - the server forbids
+/// anonymous search. We turn it into a clear hint to fill in an account.
 pub(super) fn classify_search_result(url: &str, result: &ldap3::LdapResult) -> AppError {
     let text = result.text.trim();
     match result.rc {
@@ -117,8 +117,8 @@ fn classify_io_error(url: &str, io: &std::io::Error) -> AppError {
     }
 }
 
-/// Коды причин отказа аутентификации AD (MS-AD, поле `data <code>`)
-/// и их человекочитаемые расшифровки.
+/// AD authentication failure reason codes (MS-AD, the `data <code>` field)
+/// and their human-readable explanations.
 const AD_AUTH_REASONS: [(&str, &str); 9] = [
     ("525", "пользователь не найден"),
     ("52e", "неверный логин или пароль"),
@@ -134,10 +134,10 @@ const AD_AUTH_REASONS: [(&str, &str); 9] = [
     ),
 ];
 
-/// Человекочитаемая расшифровка отказа аутентификации AD.
+/// Human-readable explanation of an AD authentication failure.
 ///
-/// AD возвращает в тексте ошибки шестнадцатеричный код причины
-/// (`... data 52e, v4f7c`), который мы переводим в понятное сообщение.
+/// AD returns a hexadecimal reason code in the error text
+/// (`... data 52e, v4f7c`), which we turn into a clear message.
 pub fn auth_error_text(rc: u32, text: &str) -> String {
     if rc != RC_INVALID_CREDENTIALS {
         return format!("код {rc}: {}", text.trim());
@@ -167,7 +167,7 @@ mod tests {
     use super::*;
 
     #[test]
-    /// Не-49 коды проходят через общий формат.
+    /// Non-49 codes go through the general format.
     fn explains_ad_auth_failures() {
         let text = "80090308: LdapErrText: AcceptSecurityContext error, data 52e, v4f7c";
         assert_eq!(auth_error_text(49, text), "неверный логин или пароль");
@@ -209,8 +209,8 @@ mod tests {
     }
 
     #[test]
-    /// TLS-сбой транспорта классифицируется как LdapTls, а обычный сбой -
-    /// как LdapUnreachable; текст ошибки сохраняется без изменений.
+    /// A transport TLS failure is classified as LdapTls, a plain network
+    /// failure as LdapUnreachable; the error text is preserved unchanged.
     fn classifies_io_tls_and_network_errors() {
         let tls_io = std::io::Error::other("invalid certificate: unknown ca");
         match classify_error("ldaps://dc1", &LdapError::Io { source: tls_io }) {

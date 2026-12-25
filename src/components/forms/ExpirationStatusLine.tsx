@@ -2,7 +2,7 @@ import type { LapsInfo } from '../../types';
 import { useTranslation } from '../../i18n/index.tsx';
 import { expirationStatus, formatDateTime } from '../../lib/format';
 
-/** Строка «действует до …» - живёт в блоке управления сроком действия. */
+/** The "valid until ..." line is part of the expiration control block. */
 export function ExpirationStatusLine({ result }: { result: LapsInfo }) {
     const { t, language } = useTranslation();
     const status = expirationStatus(result.expiresAt);

@@ -1,4 +1,4 @@
-//! Системные команды: сведения об окружении, открытие внешних ссылок.
+//! System commands: environment info, opening external links.
 
 use std::path::PathBuf;
 
@@ -14,13 +14,13 @@ use crate::state::AppState;
 
 use super::{run_blocking, AdSession};
 
-/// Запись в буфер обмена нативно, без разрешений WebView.
+/// Writes to the clipboard natively, without WebView permissions.
 ///
-/// В обычном режиме доступна только после входа. В тестовом режиме сессия
-/// живёт во фронтенде, поэтому backend-сессии нет, но демо-пароль всё равно
-/// пишется в настоящий буфер через Rust, а не через Web Clipboard API.
-/// Значение запоминается в `AppState`, чтобы очистить буфер при закрытии
-/// приложения, если таймер автоочистки не успел.
+/// In normal mode this is available only after sign-in. In test mode the
+/// session lives in the frontend, so there is no backend session, but the
+/// demo password still goes into the real clipboard via Rust, not the Web
+/// Clipboard API. The value is remembered in `AppState` so the clipboard can
+/// be cleared on app close if the auto-clear timer did not run in time.
 #[tauri::command]
 pub async fn write_clipboard_text(
     state: State<'_, AppState>,
@@ -40,12 +40,12 @@ pub async fn write_clipboard_text(
     result
 }
 
-/// Записывает текст в буфер обмена.
+/// Writes text to the clipboard.
 ///
-/// На Windows пароль не должен сохраняться в истории буфера и облачном
-/// буфере Windows, поэтому текст кладется через Win32 вместе со служебными
-/// форматами, которые эти функции отключают. На прочих платформах
-/// используется arboard (сборка для Windows - основная).
+/// On Windows the password must not be kept in clipboard history or the
+/// Windows cloud clipboard, so the text is set via Win32 together with the
+/// special formats that disable these features. On other platforms arboard is
+/// used (the Windows build is the primary one).
 #[cfg(windows)]
 fn set_clipboard_text(text: &str) -> Result<(), AppError> {
     set_clipboard_text_private(text)
@@ -60,7 +60,7 @@ fn set_clipboard_text(text: &str) -> Result<(), AppError> {
         .map_err(|e| AppError::Internal(format!("не удалось записать буфер обмена: {e}")))
 }
 
-/// Win32-запись текста с запретом истории и облачной синхронизации.
+/// Win32 text write that disables history and cloud sync.
 #[cfg(windows)]
 fn set_clipboard_text_private(text: &str) -> Result<(), AppError> {
     use windows::core::w;
@@ -68,8 +68,8 @@ fn set_clipboard_text_private(text: &str) -> Result<(), AppError> {
         CloseClipboard, EmptyClipboard, OpenClipboard, RegisterClipboardFormatW,
     };
 
-    // Другой процесс может временно держать буфер открытым - делаем несколько
-    // коротких повторов, не занимая главный поток окна.
+    // Another process may temporarily hold the clipboard open, so retry a few
+    // short times instead of blocking the window's main thread.
     let mut opened = false;
     for _ in 0..10 {
         if unsafe { OpenClipboard(None).is_ok() } {
@@ -87,8 +87,8 @@ fn set_clipboard_text_private(text: &str) -> Result<(), AppError> {
             EmptyClipboard()
                 .map_err(|e| AppError::Internal(format!("не удалось очистить буфер: {e}")))?;
 
-            // DWORD 0 - не помещать в историю/облако; Exclude... запрещает
-            // мониторам буфера обрабатывать весь набор форматов.
+            // DWORD 0 means do not include in history/cloud; Exclude... tells
+            // clipboard monitors to skip the whole format set.
             for (name, value) in [
                 (w!("CanIncludeInClipboardHistory"), 0u32),
                 (w!("CanUploadToCloudClipboard"), 0u32),
@@ -107,12 +107,12 @@ fn set_clipboard_text_private(text: &str) -> Result<(), AppError> {
         }
     })();
 
-    // CloseClipboard обязателен после успешного OpenClipboard - и при ошибке.
+    // CloseClipboard is required after a successful OpenClipboard, and on error too.
     let _ = unsafe { CloseClipboard() };
     result
 }
 
-/// Кладет в буфер DWORD-значение зарегистрированного формата.
+/// Puts a DWORD value of a registered format onto the clipboard.
 #[cfg(windows)]
 unsafe fn set_clipboard_dword(format: u32, value: u32) -> Result<(), AppError> {
     use windows::Win32::Foundation::{GlobalFree, HANDLE};
@@ -127,7 +127,7 @@ unsafe fn set_clipboard_dword(format: u32, value: u32) -> Result<(), AppError> {
         return Err(AppError::Internal("буфер обмена: нет памяти".into()));
     }
     std::ptr::write(ptr.cast::<u32>(), value);
-    // Для GMEM_MOVEABLE нулевой результат GlobalUnlock не обязательно ошибка.
+    // For GMEM_MOVEABLE a zero GlobalUnlock result is not necessarily an error.
     let _ = GlobalUnlock(hglobal);
     if let Err(e) = SetClipboardData(format, Some(HANDLE(hglobal.0))) {
         let _ = GlobalFree(Some(hglobal));
@@ -136,7 +136,7 @@ unsafe fn set_clipboard_dword(format: u32, value: u32) -> Result<(), AppError> {
     Ok(())
 }
 
-/// Кладет текст в CF_UNICODETEXT; временный UTF-16 буфер зануляется.
+/// Puts text into CF_UNICODETEXT; the temporary UTF-16 buffer is zeroized.
 #[cfg(windows)]
 unsafe fn set_clipboard_text_raw(text: &str) -> Result<(), AppError> {
     use windows::Win32::Foundation::{GlobalFree, HANDLE};
@@ -166,8 +166,8 @@ unsafe fn set_clipboard_text_raw(text: &str) -> Result<(), AppError> {
     Ok(())
 }
 
-/// Проверка права записи в буфер: в обычном режиме - только после входа,
-/// в тестовом режиме сессии нет, но запись разрешена.
+/// Clipboard write permission check: in normal mode only after sign-in;
+/// in test mode there is no session, but writing is allowed.
 async fn ensure_clipboard_write_allowed(state: &AppState) -> Result<(), AppError> {
     let config_dir = state.config_dir.clone();
     let test_mode = run_blocking(move || ConfigStore::load(&config_dir))
@@ -179,10 +179,11 @@ async fn ensure_clipboard_write_allowed(state: &AppState) -> Result<(), AppError
     Ok(())
 }
 
-/// Очищает буфер обмена, только если там лежит ожидаемое значение.
+/// Clears the clipboard only if the expected value is currently there.
 ///
-/// Наружу не отдаётся содержимое буфера: WebView узнаёт лишь факт очистки.
-/// Сессия не требуется, чтобы очистка работала при выходе и потере сессии.
+/// The clipboard content is not exposed: the WebView learns only that a clear
+/// happened. No session is required so clearing works on sign-out and on
+/// session loss.
 #[tauri::command]
 pub async fn clear_clipboard_if_equals(
     state: State<'_, AppState>,
@@ -214,14 +215,16 @@ pub async fn clear_clipboard_if_equals(
     Ok(cleared)
 }
 
-/// Синхронная очистка при закрытии окна: таймер JS уже не успеет.
+/// Synchronous clear on window close: the JS timer will not make it in time.
 ///
-/// Если буфер не удалось прочитать, не трогаем ни буфер, ни секрет: очистка
-/// будет повторена при следующем закрытии окна - иначе секрет остался бы в
-/// буфере навсегда, а мы об этом узнали бы только по ошибке чтения.
+/// If the clipboard cannot be read, neither the clipboard nor the secret is
+/// touched: the clear will be retried on the next window close - otherwise the
+/// secret would stay in the clipboard forever and we would only learn of it
+/// from the read error.
 pub fn clear_clipboard_if_secret(state: &AppState) {
-    // Read-guard отпускаем до write: std RwLock не поддерживает upgrade
-    // read->write, а держать его через операцию с буфером - это deadlock.
+    // Drop the read guard before the write: std RwLock does not support
+    // read->write upgrade, and holding it across the clipboard operation
+    // would deadlock.
     let should_clear = {
         let Ok(guard) = state.clipboard_secret.read() else {
             return;
@@ -237,9 +240,9 @@ pub fn clear_clipboard_if_secret(state: &AppState) {
                 let _ = clipboard.set_text(String::new());
                 true
             }
-            // В буфере другое значение: чистить нечего, секрет больше не нужен.
+            // Clipboard holds a different value: nothing to clear, the secret is no longer needed.
             Ok(_) => true,
-            // Буфер недоступен: секрет оставляем, очистка повторится при выходе.
+            // Clipboard unavailable: keep the secret, the clear will be retried on sign-out.
             Err(_) => false,
         }
     };
@@ -250,7 +253,7 @@ pub fn clear_clipboard_if_secret(state: &AppState) {
     }
 }
 
-/// Собирает папку диагностики: app-логи, audit-логи, конфиг без секретов.
+/// Builds a diagnostics folder: app logs, audit logs, config without secrets.
 #[tauri::command]
 pub async fn collect_diagnostics(app: AppHandle) -> Result<String, AppError> {
     let state = app.state::<AppState>();
@@ -262,8 +265,8 @@ pub async fn collect_diagnostics(app: AppHandle) -> Result<String, AppError> {
             crate::services::laps::time::archive_stamp_local()
         ));
         std::fs::create_dir_all(&target)?;
-        // Проблемы со сбором не должны ломать весь отчёт: фиксируем их и
-        // прикладываем отдельным файлом, чтобы инженер видел неполноту.
+        // Collection problems must not break the whole report: record them and
+        // attach a separate file so the engineer sees the incompleteness.
         let mut copy_errors: Vec<String> = Vec::new();
         for name in ["config.json", "window.json"] {
             let source = config_dir.join(name);
@@ -310,19 +313,19 @@ pub async fn collect_diagnostics(app: AppHandle) -> Result<String, AppError> {
     Ok(path)
 }
 
-/// Сведения об окружении для вкладки «О программе» и статусной панели.
+/// Environment info for the "About" tab and status bar.
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppEnvironment {
-    /// Версия приложения (из Cargo.toml).
+    /// App version (from Cargo.toml).
     pub version: String,
     pub os: String,
     pub arch: String,
-    /// Доступна ли интегрированная аутентификация текущей сессии
-    /// (только Windows-сборки).
+    /// Whether integrated authentication is available for the current session
+    /// (Windows builds only).
     pub integrated_auth_available: bool,
-    /// Текущий пользователь Windows (`DOMAIN\user@MACHINE`) - подсказка
-    /// инженеру: под какой учёткой идут запросы к AD в режиме SSO.
+    /// Current Windows user (`DOMAIN\user@MACHINE`) - a hint for the engineer:
+    /// which account AD requests use in SSO mode.
     pub windows_identity: String,
 }
 
@@ -337,15 +340,15 @@ pub fn app_environment() -> Result<AppEnvironment, AppError> {
     })
 }
 
-/// Схемы URL, которые разрешено открывать во внешней программе.
-/// Всё остальное (file:, javascript:, произвольные exe-схемы) отклоняется.
+/// URL schemes allowed to open in an external program.
+/// Everything else (file:, javascript:, arbitrary exe schemes) is rejected.
 const ALLOWED_SCHEMES: [&str; 3] = ["http", "https", "mailto"];
 
-/// Открывает URL во внешней программе (браузер, почтовый клиент).
+/// Opens a URL in an external program (browser, mail client).
 ///
-/// Реализовано через прямой запуск OS-хелпера **без командной оболочки**,
-/// поэтому shell-инъекции через содержимое URL невозможны; схема и символы
-/// дополнительно валидируются по allow-list.
+/// Implemented by directly spawning the OS helper **without a shell**, so
+/// shell injection via the URL content is impossible; the scheme and characters
+/// are additionally validated against an allow-list.
 #[tauri::command]
 pub fn open_external(url: String) -> Result<(), AppError> {
     validate_external_url(&url)?;

@@ -4,12 +4,12 @@ import { tauriInvoke } from '../lib/ipc';
 
 interface SessionContextType {
     session: SessionInfo | null;
-    /** true, пока статус сессии не получен при старте. */
+    /** true until the session status is fetched at startup. */
     checking: boolean;
     setSession: (session: SessionInfo | null) => void;
-    /** Выход: стирает сессию на бэкенде (пароль затирается в памяти). */
+    /** Logout: erases the session on the backend (password is wiped from memory). */
     logout: () => Promise<void>;
-    /** Команды вернули NOT_AUTHENTICATED - принудительно возвращаем ко входу. */
+    /** Commands returned NOT_AUTHENTICATED - force a return to login. */
     requireReauth: () => void;
 }
 
