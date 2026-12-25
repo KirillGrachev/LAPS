@@ -4,6 +4,7 @@ use std::fmt::{self, Debug};
 use std::time::Duration;
 
 use crate::error::AppError;
+use url::Url;
 
 /// Connection establishment timeout (including the StartTLS handshake).
 pub(super) const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
@@ -29,6 +30,20 @@ pub struct DirectoryCredentials<'a> {
     pub use_integrated_auth: bool,
 }
 
+/// The `url` crate does not distinguish "no userinfo" from "empty userinfo":
+/// `ldap://@dc1` parses with an empty username and passes a username-only
+/// check. This helper catches any explicit `@` in the authority segment.
+fn authority_has_at(raw: &str) -> bool {
+    match raw.find("://") {
+        Some(i) => {
+            let rest = &raw[i + 3..];
+            let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+            rest[..end].contains('@')
+        }
+        None => false,
+    }
+}
+
 impl<'a> DirectoryCredentials<'a> {
     /// Validating constructor: checks the directory address and normalizes
     /// the parameters. An empty `base_dn` is allowed (search across the
@@ -45,34 +60,36 @@ impl<'a> DirectoryCredentials<'a> {
         allow_invalid_tls: bool,
         use_integrated_auth: bool,
     ) -> Result<Self, AppError> {
-        let url = ldap_url.trim();
-
-        let (scheme_len, is_secure) = if url.len() >= 8 && url[..8].eq_ignore_ascii_case("ldaps://")
-        {
-            (8, true)
-        } else if url.len() >= 7 && url[..7].eq_ignore_ascii_case("ldap://") {
-            (7, false)
-        } else {
-            return Err(AppError::Validation(
+        let url_str = ldap_url.trim();
+        let url = Url::parse(url_str).map_err(|_| {
+            AppError::Validation(
                 "Адрес LDAP-сервера должен начинаться с ldap:// или ldaps://".into(),
-            ));
+            )
+        })?;
+
+        let is_secure = match url.scheme() {
+            "ldaps" => true,
+            "ldap" => false,
+            _ => {
+                return Err(AppError::Validation(
+                    "Адрес LDAP-сервера должен начинаться с ldap:// или ldaps://".into(),
+                ));
+            }
         };
 
-        let rest = &url[scheme_len..];
-        let authority_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
-        let authority = &rest[..authority_end];
-
-        if authority.is_empty() {
+        // For non-special schemes an empty host parses successfully, so the
+        // emptiness check is mandatory.
+        if url.host_str().filter(|h| !h.is_empty()).is_none() {
             return Err(AppError::Validation(
                 "В адресе LDAP-сервера не указан хост".into(),
             ));
         }
-        if authority.contains('@') {
+        if !url.username().is_empty() || url.password().is_some() || authority_has_at(url_str) {
             return Err(AppError::Validation(
                 "Адрес LDAP-сервера не должен содержать логин и пароль (userinfo)".into(),
             ));
         }
-        if rest.contains('?') || rest.contains('#') {
+        if url.query().is_some() || url.fragment().is_some() {
             return Err(AppError::Validation(
                 "Адрес LDAP-сервера не должен содержать query или fragment".into(),
             ));
@@ -83,7 +100,7 @@ impl<'a> DirectoryCredentials<'a> {
         let effective_start_tls = if is_secure { use_start_tls } else { true };
 
         Ok(Self {
-            ldap_url: url,
+            ldap_url: url_str,
             base_dn,
             bind_dn,
             password,
@@ -186,6 +203,17 @@ mod tests {
         )
         .expect_err("userinfo запрещён");
         assert!(matches!(err, AppError::Validation(_)), "{err:?}");
+    }
+
+    #[test]
+    /// An address with empty userinfo (`@` with no username) is rejected.
+    fn rejects_empty_userinfo() {
+        for raw in ["ldap://@company.ru", "ldaps://@company.ru"] {
+            let err =
+                DirectoryCredentials::new(raw, "DC=company,DC=ru", None, None, false, false, false)
+                    .expect_err("empty userinfo запрещён");
+            assert!(matches!(err, AppError::Validation(_)), "{raw:?} -> {err:?}");
+        }
     }
 
     #[test]

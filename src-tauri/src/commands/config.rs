@@ -2,6 +2,7 @@
 
 use tauri::State;
 use tracing::info;
+use url::Url;
 
 use crate::error::AppError;
 use crate::services::audit::{current_actor, AuditAction, AuditLogger};
@@ -123,7 +124,10 @@ fn truncate_for_log(message: &str) -> String {
 
 /// Computes the transport type from the LDAP configuration.
 fn transport_type(config: &AppConfig) -> &'static str {
-    if config.ldap_url.starts_with("ldaps://") {
+    let is_ldaps = Url::parse(config.ldap_url.trim())
+        .map(|url| url.scheme() == "ldaps")
+        .unwrap_or(false);
+    if is_ldaps {
         "ldaps"
     } else if config.use_start_tls {
         "starttls"

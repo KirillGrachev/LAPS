@@ -12,6 +12,7 @@
 
 use ldap3::{LdapConnAsync, LdapConnSettings};
 use tracing::{debug, info};
+use url::Url;
 
 use crate::error::AppError;
 
@@ -23,31 +24,34 @@ pub(super) fn non_empty(value: &str) -> Option<&str> {
     (!trimmed.is_empty()).then_some(trimmed)
 }
 
-/// LDAP URL scheme: `Ldap` - plaintext transport (port 389), requires StartTLS;
-/// `Ldaps` - TLS at the socket level (port 636).
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum Scheme {
-    Ldap,
-    Ldaps,
-}
-
-impl Scheme {
-    fn as_str(self) -> &'static str {
-        match self {
-            Scheme::Ldap => "ldap",
-            Scheme::Ldaps => "ldaps",
-        }
+/// Parses the LDAP server URL into a `Url`: an `ldap://` or `ldaps://` scheme
+/// with a non-empty host. Userinfo, query and fragment are deliberately not
+/// rejected here: `validate_ldap_url` already rejects them on save, and this
+/// must keep accepting whatever the pre-url-crate manual parsing accepted.
+fn parse_ldap_url(raw: &str) -> Result<Url, AppError> {
+    let trimmed = raw.trim();
+    // Checked before parsing: the WHATWG parser silently strips \t\n\r,
+    // so a post-parse check would never see them.
+    if trimmed.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return Err(AppError::Validation(
+            "Адрес сервера содержит недопустимые символы".into(),
+        ));
     }
-}
-
-/// Parses the URL scheme case-insensitively; returns the scheme and the rest after `://`.
-fn split_scheme(url: &str) -> Option<(Scheme, &str)> {
-    let (scheme, rest) = url.split_once("://")?;
-    match scheme.to_ascii_lowercase().as_str() {
-        "ldap" => Some((Scheme::Ldap, rest)),
-        "ldaps" => Some((Scheme::Ldaps, rest)),
-        _ => None,
+    let url = Url::parse(trimmed).map_err(|_| {
+        AppError::Validation("Адрес сервера должен начинаться с ldap:// или ldaps://".into())
+    })?;
+    if !matches!(url.scheme(), "ldap" | "ldaps") {
+        return Err(AppError::Validation(
+            "Адрес сервера должен начинаться с ldap:// или ldaps://".into(),
+        ));
     }
+    // An empty host parses successfully, but ldap3 cannot connect without one.
+    if url.host_str().filter(|h| !h.is_empty()).is_none() {
+        return Err(AppError::Validation(
+            "В адресе LDAP-сервера не указан хост".into(),
+        ));
+    }
+    Ok(url)
 }
 
 /// Prepared connection plan: normalized URL and the StartTLS decision.
@@ -65,23 +69,20 @@ struct TransportPlan {
 
 impl TransportPlan {
     fn new(raw_url: &str) -> Result<Self, AppError> {
-        let url = raw_url.trim();
-        let (scheme, rest) = split_scheme(url).ok_or_else(|| {
-            AppError::Validation("Адрес сервера должен начинаться с ldap:// или ldaps://".into())
-        })?;
-        let start_tls = scheme == Scheme::Ldap;
+        let url = parse_ldap_url(raw_url)?;
+        let start_tls = url.scheme() == "ldap";
         // Defensive invariant: the plan is always encrypted (ldaps:// or ldap:// + StartTLS).
-        // The scheme is compared lowercased: the URL may arrive as `LDAP://DC1`.
-        if !is_secure_transport(&url.to_ascii_lowercase(), start_tls) {
+        if !is_secure_transport(url.as_str(), start_tls) {
             return Err(AppError::LdapInsecure(format!(
                 "{url}: соединение не шифруется. Используйте ldaps://<dc>:636 \
                  или StartTLS (Настройки → Active Directory)."
             )));
         }
-        // The scheme is normalized to lowercase: the session may come from
-        // an old config.json with `LDAP://DC1`.
+        // `as_str()` lowercases the scheme (an old config.json may carry
+        // `LDAP://DC1`) and keeps the rest of the URL untouched, matching
+        // the previous manual parsing.
         Ok(Self {
-            url: format!("{}://{rest}", scheme.as_str()),
+            url: url.as_str().to_string(),
             start_tls,
         })
     }
@@ -117,30 +118,37 @@ pub(super) async fn connect(
 
 /// Whether the transport is encrypted: `ldaps://` or `ldap://` + StartTLS.
 fn is_secure_transport(url: &str, use_start_tls: bool) -> bool {
-    url.starts_with("ldaps://") || (url.starts_with("ldap://") && use_start_tls)
+    match Url::parse(url.trim()) {
+        Ok(parsed) => match parsed.scheme() {
+            "ldaps" => true,
+            "ldap" => use_start_tls,
+            _ => false,
+        },
+        Err(_) => false,
+    }
 }
 
 /// Extracts the host FQDN from an LDAP URL (needed for the `ldap/<fqdn>` SPN in GSSAPI).
 ///
 /// Returns `None` if the URL cannot be parsed into a host: no scheme, empty
 /// host, or userinfo (`user:pass@host`) - ldap3 does not support them, and
-/// a GSSAPI bind under such an SPN is guaranteed to fail.
+/// a GSSAPI bind under such an SPN is guaranteed to fail. Deliberately more
+/// lenient than `parse_ldap_url` (any scheme, query/fragment allowed): the
+/// caller must get `None`, not an error, for unusable addresses.
 #[cfg(any(windows, test))]
 pub(super) fn extract_host_fqdn(url: &str) -> Option<String> {
-    let (_, authority) = url.split_once("://")?;
-    let authority = authority.split(['/', '?', '#']).next()?;
-    if authority.contains('@') {
+    let parsed = Url::parse(url.trim()).ok()?;
+    if !parsed.username().is_empty() || parsed.password().is_some() {
         return None;
     }
-    let host = if authority.starts_with('[') {
-        authority.strip_prefix('[')?.split_once(']')?.0
-    } else {
-        authority.split(':').next()?
-    };
-    if host.is_empty() {
-        return None;
+    match parsed.host() {
+        // The SPN must not carry the brackets an IPv6 host keeps in the URL.
+        Some(url::Host::Ipv6(addr)) => Some(addr.to_string()),
+        _ => {
+            let host = parsed.host_str()?;
+            (!host.is_empty()).then(|| host.to_string())
+        }
     }
-    Some(host.to_string())
 }
 
 /// Authenticates the connection. Returns the bind duration in milliseconds.
@@ -247,6 +255,22 @@ mod tests {
             extract_host_fqdn("ldaps://[fd00::dc1]:636"),
             Some("fd00::dc1".into())
         );
+        assert_eq!(
+            extract_host_fqdn("ldap://[fd00::dc1]"),
+            Some("fd00::dc1".into())
+        );
+        assert_eq!(
+            extract_host_fqdn("ldap://dc1.company.ru/DC=company,DC=ru"),
+            Some("dc1.company.ru".into())
+        );
+        assert_eq!(
+            extract_host_fqdn("LDAP://DC1.company.ru"),
+            Some("DC1.company.ru".into())
+        );
+        assert_eq!(
+            extract_host_fqdn("ldap://@dc1.company.ru"),
+            Some("dc1.company.ru".into())
+        );
     }
 
     #[test]
@@ -276,6 +300,24 @@ mod tests {
         ));
         assert!(matches!(
             TransportPlan::new("dc1.company.ru"),
+            Err(AppError::Validation(_))
+        ));
+    }
+
+    #[test]
+    fn transport_plan_rejects_missing_host() {
+        for raw in ["ldap://", "ldap://:389"] {
+            assert!(matches!(
+                TransportPlan::new(raw),
+                Err(AppError::Validation(_))
+            ));
+        }
+    }
+
+    #[test]
+    fn transport_plan_rejects_embedded_whitespace() {
+        assert!(matches!(
+            TransportPlan::new("ldap://dc 1.company.ru"),
             Err(AppError::Validation(_))
         ));
     }

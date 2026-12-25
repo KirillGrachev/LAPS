@@ -5,8 +5,23 @@
 //! they are just passed through as is.
 
 use crate::error::AppError;
+use url::Url;
 
 use super::model::SaveConfigRequest;
+
+/// The `url` crate does not distinguish "no userinfo" from "empty userinfo":
+/// `ldap://@dc1` parses with an empty username and passes a username-only
+/// check. This helper catches any explicit `@` in the authority segment.
+fn authority_has_at(raw: &str) -> bool {
+    match raw.find("://") {
+        Some(i) => {
+            let rest = &raw[i + 3..];
+            let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+            rest[..end].contains('@')
+        }
+        None => false,
+    }
+}
 
 /// Clipboard auto-clear: 0 (disabled) or 10..=300 seconds.
 pub(super) fn normalize_clipboard_clear(seconds: u32) -> u32 {
@@ -20,35 +35,46 @@ pub(super) fn normalize_clipboard_clear(seconds: u32) -> u32 {
 /// host, no whitespace or control characters.
 /// An empty URL is allowed until the first save - see `ensure_connection_config`.
 pub(super) fn validate_ldap_url(raw: &str) -> Result<String, AppError> {
-    let url = raw.trim().trim_end_matches('/').to_string();
-    if url.is_empty() {
-        return Ok(url);
+    let trimmed = raw.trim();
+    // Slash-only input (" / ") collapses to an empty URL, preserving the
+    // behavior of the pre-url-crate manual parsing.
+    if trimmed.trim_end_matches('/').is_empty() {
+        return Ok(String::new());
     }
-    let lower = url.to_ascii_lowercase();
-    if !(lower.starts_with("ldap://") || lower.starts_with("ldaps://")) {
-        return Err(AppError::Validation(
-            "Адрес сервера должен начинаться с ldap:// или ldaps:// (например, ldap://dc1.company.ru)".into(),
-        ));
-    }
-    let rest = url
-        .split_once("://")
-        .map(|(_, rest)| rest)
-        .unwrap_or_default();
-    let host_port = rest.split('/').next().unwrap_or_default();
-    if host_port.is_empty() {
-        return Err(AppError::Validation(
-            "В адресе сервера не указано имя хоста".into(),
-        ));
-    }
-    if url.chars().any(|c| c.is_whitespace() || c.is_control()) {
+    // Checked before parsing: the WHATWG parser silently strips \t\n\r,
+    // so a post-parse check would never see them.
+    if trimmed.chars().any(|c| c.is_whitespace() || c.is_control()) {
         return Err(AppError::Validation(
             "Адрес сервера содержит недопустимые символы".into(),
         ));
     }
+    let url = Url::parse(trimmed).map_err(|_| {
+        AppError::Validation(
+            "Адрес сервера должен начинаться с ldap:// или ldaps:// (например, ldap://dc1.company.ru)".into(),
+        )
+    })?;
+    let scheme = match url.scheme() {
+        "ldap" | "ldaps" => url.scheme(),
+        _ => {
+            return Err(AppError::Validation(
+                "Адрес сервера должен начинаться с ldap:// или ldaps:// (например, ldap://dc1.company.ru)".into(),
+            ));
+        }
+    };
+    let host_raw = url
+        .host_str()
+        .filter(|h| !h.is_empty())
+        .ok_or_else(|| AppError::Validation("В адресе сервера не указано имя хоста".into()))?;
+    // IPv6 hosts are returned without brackets; the saved URL keeps them,
+    // as before the url-crate migration.
+    let host = match url.host() {
+        Some(url::Host::Ipv6(addr)) => format!("[{addr}]"),
+        _ => host_raw.to_string(),
+    };
     // Credentials in the URL are rejected: ldap3 does not support them, and
     // `user:pass@host` is a typical copy-paste from LDAP Explorer that would
     // silently turn into a connection to the wrong host.
-    if host_port.contains('@') {
+    if !url.username().is_empty() || url.password().is_some() || authority_has_at(trimmed) {
         return Err(AppError::Validation(
             "Адрес сервера не должен содержать учётные данные (user:pass@host)".into(),
         ));
@@ -56,19 +82,22 @@ pub(super) fn validate_ldap_url(raw: &str) -> Result<String, AppError> {
     // Query and fragment are not part of a LDAP server address: their
     // presence means the field contains not a server but a URL with
     // parameters.
-    if rest.contains('?') || rest.contains('#') {
+    if url.query().is_some() || url.fragment().is_some() {
         return Err(AppError::Validation(
             "Адрес сервера не должен содержать параметры запроса или фрагмент".into(),
         ));
     }
-    // The scheme is normalized to lowercase: `LDAP://DC1` is a valid URL
-    // and must not break `starts_with("ldap://")` further down.
-    let scheme = if lower.starts_with("ldaps://") {
-        "ldaps"
-    } else {
-        "ldap"
-    };
-    Ok(format!("{scheme}://{rest}"))
+    // Rebuilt from components, not `url.as_str()`: the scheme is
+    // normalized to lowercase (`LDAP://DC1` -> `ldap://DC1`) and must not
+    // break `starts_with("ldap://")` further down; trailing slashes are
+    // dropped as before.
+    let mut normalized = format!("{scheme}://{host}");
+    if let Some(port) = url.port() {
+        normalized.push(':');
+        normalized.push_str(&port.to_string());
+    }
+    normalized.push_str(url.path().trim_end_matches('/'));
+    Ok(normalized)
 }
 
 /// Validates Base DN: a sequence of `KEY=value` RDNs separated by commas.
@@ -199,6 +228,8 @@ mod tests {
         for raw in [
             "ldap://user:pass@dc1",
             "ldap://user@dc1",
+            "ldap://@dc1",
+            "ldaps://@dc1",
             "ldap://dc1?x=y",
             "ldap://dc1#x",
         ] {
@@ -211,6 +242,11 @@ mod tests {
         assert_eq!(
             validate_ldap_url("ldap://dc1:389").unwrap(),
             "ldap://dc1:389"
+        );
+        // IPv6 literal keeps its brackets after normalization.
+        assert_eq!(
+            validate_ldap_url("ldap://[::1]:389").unwrap(),
+            "ldap://[::1]:389"
         );
     }
 
