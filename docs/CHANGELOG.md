@@ -19,6 +19,11 @@ All notable changes to this project are documented here. The format follows
   drawer animates at 300 ms ease-out, dialog overlays and tab switching at
   200 ms; the toast close button no longer transitions all properties.
 
+### Documentation
+
+- Removed the frozen 1.x PowerShell legacy documentation (`docs/legacy`) and
+  its entry in the documentation index.
+
 ## [2.3.1] - 2026-12-01
 
 ### Changed
