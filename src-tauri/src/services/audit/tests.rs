@@ -75,6 +75,23 @@ fn migrate_legacy_plaintext_handles_gzip_archive() {
 }
 
 #[test]
+/// A failing seal aborts the migration: the temp file must not receive
+/// plaintext, otherwise the unencrypted lines survive the "migration".
+fn sealing_failure_writes_no_plaintext() {
+    let input = "legacy-line-1\nlegacy-line-2\n";
+    let reader: Box<dyn BufRead> = Box::new(BufReader::new(input.as_bytes()));
+    let mut writer = Vec::new();
+    let broken = |line: &str| -> Result<String, AppError> {
+        let _ = line;
+        Err(AppError::Audit("seal broken".into()))
+    };
+
+    let result = AuditLogger::write_migrated_lines_with(reader, &mut writer, broken);
+    assert!(result.is_err(), "сбой шифрования прерывает миграцию");
+    assert!(writer.is_empty(), "plaintext не попадает в временный файл");
+}
+
+#[test]
 fn concurrent_appends_do_not_lose_events() {
     let logger = Arc::new(AuditLogger::new(temp_dir("concurrent")));
     let mut handles = Vec::new();
@@ -500,6 +517,45 @@ fn malicious_fields_do_not_split_or_shift_the_record() {
     assert_eq!(parsed.actor, "KMARUDA\\ivanov@HELP-01");
     assert_eq!(parsed.target, "ws_01 / ok");
     assert_eq!(parsed.details.as_deref(), Some("first_second / injected"));
+}
+
+#[test]
+/// code/ts were the only fields without sanitization: a newline forged a
+/// physical line and `|` shifted the columns on read-back.
+fn malicious_code_and_ts_do_not_split_or_shift_the_record() {
+    let event = AuditEvent {
+        ts: "2026-10-05T13:42:07.123+03:00".into(),
+        actor: "KMARUDA\\ivanov@HELP-01".into(),
+        action: AuditAction::SearchFailed,
+        target: "ws01".into(),
+        flavor: None,
+        code: "ERR\nCODE|inj".into(),
+        details: None,
+    };
+
+    let line = format_line(&event);
+    assert_eq!(line.lines().count(), 1, "запись остаётся одной строкой");
+    assert!(!line.contains('\n') && !line.contains('\r'));
+
+    let parsed = parse_line(&line).expect("разбор");
+    assert_eq!(parsed.code, "ERR_CODE/inj");
+    assert_eq!(parsed.action, AuditAction::SearchFailed);
+    assert_eq!(parsed.actor, "KMARUDA\\ivanov@HELP-01");
+
+    // A hostile ts stays inside one column and is dropped as unreadable
+    // instead of becoming a forged record.
+    let hostile = AuditEvent {
+        ts: "2026-10-05T13:42:07.123+03:00\nfake | code".into(),
+        actor: "KMARUDA\\ivanov@HELP-01".into(),
+        action: AuditAction::Copy,
+        target: "ws01".into(),
+        flavor: None,
+        code: "OK".into(),
+        details: None,
+    };
+    let hostile_line = format_line(&hostile);
+    assert_eq!(hostile_line.lines().count(), 1);
+    assert!(parse_line(&hostile_line).is_none());
 }
 
 #[test]

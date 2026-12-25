@@ -97,11 +97,11 @@ fn column(value: &str, width: usize) -> String {
 
 /// Field sanitization for the one-line-per-event format.
 ///
-/// `target`/`details` carry user- and LDAP-supplied text. Control
-/// characters (newlines, tabs) would split the record into forged
-/// physical lines, and `|` inside a field shifts the columns when
-/// `parse_line` splits on `" | "`, letting a caller masquerade an entry.
-/// Control characters become `_`, every `|` becomes `/` (this also
+/// Every field passes through this (code, ts, target, flavor, actor,
+/// details). Control characters (newlines, tabs) would split the record
+/// into forged physical lines, and `|` inside a field shifts the columns
+/// when `parse_line` splits on `" | "`, letting a caller masquerade an
+/// entry. Control characters become `_`, every `|` becomes `/` (this also
 /// normalizes the `" | "` separator to `" / "`).
 fn sanitize_field(value: &str) -> String {
     let cleaned: String = value
@@ -115,9 +115,9 @@ fn format_line(event: &AuditEvent) -> String {
     let flavor = event.flavor.as_deref().unwrap_or("-");
     let mut line = format!(
         "{} | {} | {} | {} | {} | {}",
-        column(&pretty_ts(&event.ts), W_TS),
+        column(&sanitize_field(&pretty_ts(&event.ts)), W_TS),
         column(event.action.token(), W_ACTION),
-        column(&event.code, W_CODE),
+        column(&sanitize_field(&event.code), W_CODE),
         column(&sanitize_field(&event.target), W_TARGET),
         column(&sanitize_field(flavor), W_FLAVOR),
         column(&sanitize_field(&event.actor), W_ACTOR),
@@ -381,7 +381,8 @@ impl AuditLogger {
     /// atomically replaces the file via a temp file + rename in the same
     /// directory. Every written line ends with `\n`: a file without a final
     /// newline will get one. If no plaintext lines are found, the file is
-    /// left untouched.
+    /// left untouched. On any failure (including a seal failure) the temp
+    /// file is removed and the original is left untouched.
     fn migrate_file(&self, path: &Path) -> Result<(), AppError> {
         if !path.exists() {
             return Ok(());
@@ -408,22 +409,33 @@ impl AuditLogger {
             .unwrap_or(LOG_FILE);
         let temp = path.with_file_name(format!("{file_name}.migrate-{}.tmp", std::process::id()));
 
-        let changed = if is_archive {
-            let file = File::create(&temp)
-                .map_err(|e| AppError::Audit(format!("не удалось создать временный файл: {e}")))?;
-            let mut encoder = GzEncoder::new(file, Compression::default());
-            let changed = Self::write_migrated_lines(reader, &mut encoder)?;
-            encoder
-                .finish()
-                .map_err(|e| AppError::Audit(format!("не удалось завершить запись архива: {e}")))?;
-            changed
-        } else {
-            let mut file = File::create(&temp)
-                .map_err(|e| AppError::Audit(format!("не удалось создать временный файл: {e}")))?;
-            let changed = Self::write_migrated_lines(reader, &mut file)?;
-            file.sync_all()
-                .map_err(|e| AppError::Audit(format!("не удалось сбросить временный файл: {e}")))?;
-            changed
+        let changed = match (|| -> Result<bool, AppError> {
+            if is_archive {
+                let file = File::create(&temp).map_err(|e| {
+                    AppError::Audit(format!("не удалось создать временный файл: {e}"))
+                })?;
+                let mut encoder = GzEncoder::new(file, Compression::default());
+                let changed = Self::write_migrated_lines(reader, &mut encoder)?;
+                encoder.finish().map_err(|e| {
+                    AppError::Audit(format!("не удалось завершить запись архива: {e}"))
+                })?;
+                Ok(changed)
+            } else {
+                let mut file = File::create(&temp).map_err(|e| {
+                    AppError::Audit(format!("не удалось создать временный файл: {e}"))
+                })?;
+                let changed = Self::write_migrated_lines(reader, &mut file)?;
+                file.sync_all().map_err(|e| {
+                    AppError::Audit(format!("не удалось сбросить временный файл: {e}"))
+                })?;
+                Ok(changed)
+            }
+        })() {
+            Ok(changed) => changed,
+            Err(e) => {
+                let _ = fs::remove_file(&temp);
+                return Err(e);
+            }
         };
         if !changed {
             let _ = fs::remove_file(&temp);
@@ -444,6 +456,21 @@ impl AuditLogger {
         reader: Box<dyn BufRead>,
         writer: &mut W,
     ) -> Result<bool, AppError> {
+        Self::write_migrated_lines_with(reader, writer, secure::seal_text)
+    }
+
+    /// Same as `write_migrated_lines`, but the encryptor is injected so a
+    /// failing seal can be exercised in tests. If sealing fails, no plaintext
+    /// is written: the whole migration aborts and the caller drops the temp file.
+    fn write_migrated_lines_with<F, W>(
+        reader: Box<dyn BufRead>,
+        writer: &mut W,
+        seal: F,
+    ) -> Result<bool, AppError>
+    where
+        F: Fn(&str) -> Result<String, AppError>,
+        W: Write,
+    {
         let mut changed = false;
         for line in reader.lines() {
             let line =
@@ -455,16 +482,11 @@ impl AuditLogger {
             {
                 line
             } else {
-                match secure::seal_text(trimmed) {
-                    Ok(sealed) => {
-                        changed |= sealed != trimmed;
-                        sealed
-                    }
-                    Err(e) => {
-                        warn!(error = %e, "строка журнала оставлена без шифрования");
-                        trimmed.to_owned()
-                    }
-                }
+                let sealed = seal(trimmed).map_err(|e| {
+                    AppError::Audit(format!("не удалось зашифровать строку журнала: {e}"))
+                })?;
+                changed |= sealed != trimmed;
+                sealed
             };
             writer
                 .write_all(payload.as_bytes())
