@@ -4,13 +4,17 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [2.4.0] - 2026-12-26
 
 ### Added
 
 - `prefers-reduced-motion` support: with the OS "reduce motion" setting on,
   interface transitions become instant and motion/react animations skip
   movement while keeping state changes visible.
+- Complete installer branding for both Windows installers: the NSIS installer
+  header, sidebar and uninstaller icon, and the WiX MSI banner and dialog
+  artwork now carry the PhoneBook blue-gradient theme; installer assets are
+  asserted by tests.
 
 ### Changed
 
@@ -18,11 +22,81 @@ All notable changes to this project are documented here. The format follows
   (`--motion-fast/base/slow/ease`) replace ad-hoc CSS durations; the sidebar
   drawer animates at 300 ms ease-out, dialog overlays and tab switching at
   200 ms; the toast close button no longer transitions all properties.
+- LDAP and external URLs are parsed with the `url` crate: scheme, host and
+  port are validated before a connection is planned, the transport
+  (LDAPS/StartTLS) is resolved from the validated URL, and host extraction
+  is stricter.
+- Authentication is modelled as an explicit `AuthMode` enum; credentials are
+  built in a single place and the active binding is logged on unbind.
+- A validated `DirectoryCredentials` constructor is now used in production
+  paths; LDAP URLs carrying embedded credentials are rejected.
+- Theme and language are typed enums with compatible JSON; a single transport
+  helper resolves the connection plan; the application log is truncated in
+  one pass; Vite binds to `127.0.0.1`; the required Node engine is declared
+  and installer/signing settings are hardened.
+- Window state handling was refactored: one `RestorePlan` type, isolated
+  restore I/O, `Result`-based recovery, pure geometry helpers, named
+  constants, and normal bounds stored in application state.
+- Shared state is guarded with a `RwLock`; log migration is atomic and copy
+  operations refuse to follow symlinks.
+- Computer DN and expiration dates are validated before service calls.
+- Audit events are de-duplicated and log truncation is linear.
+- The login command delegates to a dedicated login service; clipboard and
+  diagnostics failures are reported explicitly.
+- Dependencies updated (Tauri, React, Rust crates).
+
+### Fixed
+
+- Audit entries sanitize all untrusted columns and fail closed when a
+  migration seal error occurs.
+- Log header and body are written in a single `write_all` call, and the
+  temporary log file is fsynced before it atomically replaces the live log.
+- Legacy LAPS passwords keep surrounding whitespace instead of being
+  silently trimmed.
+- Passwords are redacted in `DirectoryCredentials` `Debug` output.
+- The Windows-only `Read` import is gated behind `#[cfg(windows)]` so the
+  crate builds and CI passes on non-Windows targets.
+- Debug builds keep runtime data and logs isolated from production profiles.
+- Frontend fixes: dialog focus retention, theme timers and popover observer
+  cleanup; active index synchronization and password control accessibility;
+  stale configuration refreshes are ignored and the draft ref stays in sync.
+
+### Security
+
+- Legacy plaintext audit logs are migrated to DPAPI at startup.
+- Copied passwords stay out of Windows clipboard history and cloud sync.
+- The clipboard is cleared on logout and password clones are avoided.
+- LDAP entries are redacted in `Debug` output and the decrypt path is
+  hardened; the secure registry is RAII-based and the DPAPI copy is
+  zeroized.
+- Raw errors and stack traces are hidden from the interface, the CSP is
+  tightened, and a security audit was added.
+- Legacy LDAP URLs are revalidated and sanitized on load; external URLs are
+  normalized and validated against the allow-list.
 
 ### Documentation
 
 - Removed the frozen 1.x PowerShell legacy documentation (`docs/legacy`) and
   its entry in the documentation index.
+- Mermaid diagrams are rendered as PNG/SVG images with light and dark
+  variants (opaque dark backgrounds, theme-aware switching, no overlaps).
+- Corrected the Node.js requirement and release signing guidance.
+- Documented the OSV scanner Linux-only exceptions with provenance in
+  `docs/SECURITY.md`.
+
+### CI
+
+- OSV scanning is blocking and dev dependencies are audited.
+- The OSV scanner configuration carries Linux-only exceptions with evidence.
+
+### Internal
+
+- Reused buffers in LDAP filter escaping and audit listing; deduplicated
+  time and audit formats to reduce allocations.
+- The audit log directory is ensured through the service; tests cover equal
+  timestamps and document the Windows fsync behavior.
+- Local AI working files are ignored outside the repository.
+- Addressed senior review findings across LDAP, time and state modules.
 
 ## [2.3.1] - 2026-12-01
 
@@ -211,6 +285,7 @@ All notable changes to this project are documented here. The format follows
   local audit and a Russian/English interface. The AD layer used PowerShell
   scripts and the system LAPS module.
 
+[2.4.0]: https://github.com/KirillGrachev/LAPS/compare/v2.3.1...v2.4.0
 [2.3.1]: https://github.com/KirillGrachev/LAPS/compare/v2.3.0...v2.3.1
 [2.3.0]: https://github.com/KirillGrachev/LAPS/compare/v2.2.0...v2.3.0
 [2.2.0]: https://github.com/KirillGrachev/LAPS/compare/v2.1.0...v2.2.0
