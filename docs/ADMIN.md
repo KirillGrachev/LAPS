@@ -47,12 +47,9 @@ reachable controller explicitly.
 
 ### Least-privilege layout
 
-```
-GG-LAPS-Support            global group, support engineers
-  ├─ read LAPS attributes  on OU=Workstations,OU=Servers
-  ├─ reset expiration      on the same OUs
-  └─ KDS read/decrypt      on the domain KDS root key
-```
+![Least-privilege layout: GG-LAPS-Support reads LAPS attributes and resets expiration on the managed OUs, and holds KDS read/decrypt on the domain root key](images/admin-permissions.png)
+
+Source: [diagrams/admin-permissions.mmd](diagrams/admin-permissions.mmd) (SVG: [images/admin-permissions.svg](images/admin-permissions.svg)).
 
 Do not add the group to Domain Admins, and do not grant rights on the domain
 root. Keep the sign-in account separate from the engineer's day-to-day account.

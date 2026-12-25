@@ -1,0 +1,25 @@
+flowchart TD
+    subgraph webview["WebView2"]
+        react["React 19 + TypeScript"]
+        ipc["screens -> contexts -> hooks -> lib/ipc.ts (typed invoke)"]
+    end
+
+    subgraph rust["Rust backend (one process, no sidecars)"]
+        commands["commands/* - validation, session gate, audit, error mapping"]
+        ldap["services/ldap/* - ldap3 transport (Tokio)"]
+        laps["services/laps/* - query, parse, decrypt, expiration, time"]
+        config["services/config/* - secret-free model, validation, store"]
+        audit["services/audit.rs - journal, rotation, pagination"]
+    end
+
+    dc["Domain controller(s)"]
+    lapsutil["lapsutil.dll<br/>dpapi-ng / KDS"]
+
+    react --> ipc
+    ipc -->|"Tauri IPC (JSON, camelCase)"| commands
+    commands --> ldap
+    commands --> laps
+    commands --> config
+    commands --> audit
+    ldap -->|"LDAPS / StartTLS"| dc
+    laps -->|"Win32"| lapsutil

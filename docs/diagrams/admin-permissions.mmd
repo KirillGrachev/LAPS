@@ -1,0 +1,8 @@
+flowchart LR
+    group["GG-LAPS-Support<br/>global group, support engineers"]
+    ou["OU=Workstations, OU=Servers"]
+    kds["Domain KDS root key"]
+
+    group -->|"read LAPS attributes"| ou
+    group -->|"reset expiration"| ou
+    group -->|"KDS read/decrypt"| kds
