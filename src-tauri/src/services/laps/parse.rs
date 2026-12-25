@@ -1,16 +1,16 @@
-//! Разбор LAPS-атрибутов объекта компьютера.
+//! Parsing of computer object LAPS attributes.
 //!
-//! Источники данных (см. `services/ldap` и MS LAPS schema reference):
-//! * legacy LAPS: `ms-Mcs-AdmPwd` (строка-пароль),
-//!   `ms-Mcs-AdmPwdExpirationTime` (десятичный FILETIME);
-//! * Windows LAPS, открытое хранение: `msLAPS-Password` - JSON
-//!   `{"n":"Administrator","t":"1d8161b41c41cde","p":"<пароль>"}`
-//!   (`t` - **шестнадцатеричный** FILETIME момента обновления),
-//!   `msLAPS-PasswordExpirationTime` (десятичный FILETIME);
-//! * Windows LAPS, шифрованное хранение: `msLAPS-EncryptedPassword` -
-//!   конверт MS-ADA2 2.66 с DPAPI-NG/KDS-блоком. Заголовок разбирается
-//!   здесь (платформонезависимо, с тестами), дешифровка блока - в
-//!   [`super::decrypt`] через нативный API Windows LAPS (`lapsutil.dll`).
+//! Data sources (see `services/ldap` and MS LAPS schema reference):
+//! * legacy LAPS: `ms-Mcs-AdmPwd` (password string),
+//!   `ms-Mcs-AdmPwdExpirationTime` (decimal FILETIME);
+//! * Windows LAPS, plain storage: `msLAPS-Password` - JSON
+//!   `{"n":"Administrator","t":"1d8161b41c41cde","p":"<password>"}`
+//!   (`t` - **hexadecimal** FILETIME of the update moment),
+//!   `msLAPS-PasswordExpirationTime` (decimal FILETIME);
+//! * Windows LAPS, encrypted storage: `msLAPS-EncryptedPassword` -
+//!   MS-ADA2 2.66 envelope with a DPAPI-NG/KDS block. The header is parsed
+//!   here (platform-independent, with tests), block decryption is in
+//!   [`super::decrypt`] via the native Windows LAPS API (`lapsutil.dll`).
 
 use serde::Deserialize;
 
@@ -21,7 +21,7 @@ use zeroize::Zeroizing;
 
 use super::time;
 
-/// LDAP-имена атрибутов.
+/// LDAP attribute names.
 pub const ATTR_CN: &str = "cn";
 pub const ATTR_SAM_ACCOUNT_NAME: &str = "samaccountname";
 pub const ATTR_DNS_HOST_NAME: &str = "dnshostname";
@@ -32,10 +32,10 @@ pub const ATTR_WIN_PASSWORD: &str = "mslaps-password";
 pub const ATTR_WIN_EXPIRATION: &str = "mslaps-passwordexpirationtime";
 pub const ATTR_WIN_ENCRYPTED: &str = "mslaps-encryptedpassword";
 
-/// Полный список атрибутов поискового запроса.
+/// Full list of attributes requested in the search query.
 ///
-/// `msLAPS-EncryptedPassword` запрашивается только для детекта presence -
-/// значение (бинарный блок) наружу не отдаётся и в логах не появляется.
+/// `msLAPS-EncryptedPassword` is requested only for presence detection -
+/// the value (binary blob) is never exposed externally and never appears in logs.
 pub const COMPUTER_ATTRIBUTES: &[&str] = &[
     "cn",
     "sAMAccountName",
@@ -48,11 +48,11 @@ pub const COMPUTER_ATTRIBUTES: &[&str] = &[
     "msLAPS-EncryptedPassword",
 ];
 
-/// JSON содержимого `msLAPS-Password` (документированные поля `n`/`t`/`p`).
+/// JSON content of `msLAPS-Password` (documented fields `n`/`t`/`p`).
 ///
-/// Допускаются и «длинные» имена полей - некоторые сторонние агенты
-/// и ранние сборки писали `{"Password":...,"TimeStamp":...}`; парсер
-/// терпим к обоим форматам.
+/// "Long" field names are also accepted - some third-party agents and
+/// early builds wrote `{"Password":...,"TimeStamp":...}`; the parser
+/// tolerates both formats.
 #[derive(Debug, Deserialize)]
 struct WindowsLapsJson {
     #[serde(default, alias = "AccountName")]
@@ -65,53 +65,52 @@ struct WindowsLapsJson {
     timestamp: Option<String>,
 }
 
-/// Данные открытого пароля Windows LAPS.
+/// Plain Windows LAPS password data.
 pub struct WindowsPlainPassword {
     pub account_name: Option<String>,
     pub password: Zeroizing<String>,
-    /// FILETIME момента обновления пароля (поле `t`).
+    /// FILETIME of the password update moment (field `t`).
     pub updated_at: Option<i64>,
 }
 
-/// Длина заголовка значения `msLAPS-EncryptedPassword` (MS-ADA2 2.66):
-/// 8 байт FILETIME + 4 байта размера блоба + 4 зарезервированных.
+/// Header length of the `msLAPS-EncryptedPassword` value (MS-ADA2 2.66):
+/// 8 bytes FILETIME + 4 bytes blob size + 4 reserved.
 pub const ENCRYPTED_ATTRIBUTE_HEADER_LEN: usize = 16;
 
-/// Минимально правдоподобный размер DPAPI-NG-блока.
+/// Minimal plausible DPAPI-NG blob size.
 const MIN_ENCRYPTED_BLOB_LEN: usize = 64;
 
-/// Разобранное значение `msLAPS-EncryptedPassword`.
+/// Parsed `msLAPS-EncryptedPassword` value.
 ///
-/// AD хранит в атрибуте не «голый» DPAPI-NG-блок, а конверт:
+/// AD stores in the attribute not a bare DPAPI-NG blob but an envelope:
 /// `PasswordUpdateTimestamp (8) | EncryptedPasswordSize (4) | Reserved (4) |
-/// EncryptedPassword (N)`. Документированное смещение блока - 16 байт,
-/// но разные агенты трактуют `EncryptedPasswordSize` по-разному:
-/// * размер только блока (Microsoft, LAPS4Linux);
-/// * размер вместе с 16-байтовым заголовком (встречается у сторонних
-///   агентов и в экспортированных значениях);
-/// * размер лежит в поле `Reserved`/по offset 12;
-/// * timestamp бывает нулевым.
+/// EncryptedPassword (N)`. The documented blob offset is 16 bytes, but
+/// different agents interpret `EncryptedPasswordSize` differently:
+/// * blob size only (Microsoft, LAPS4Linux);
+/// * blob size including the 16-byte header (seen in third-party agents
+///   and exported values);
+/// * size stored in the `Reserved` field at offset 12;
+/// * timestamp may be zero.
 ///
-/// Поэтому парсер возвращает **несколько кандидатов** на расшифровку,
-/// а не падает на первом несовпадении. Это важно для совместимости:
-/// `DecryptNormalMode` сам скажет, какой вариант валиден, а пользователь
-/// не увидит ложное «некорректный заголовок».
+/// Therefore the parser returns **multiple decryption candidates** instead
+/// of failing on the first mismatch. This matters for compatibility:
+/// `DecryptNormalMode` itself reports which variant is valid, so the user
+/// never sees a false "invalid header".
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EncryptedLapsBlob<'a> {
-    /// FILETIME момента записи пароля (если он правдоподобен).
+    /// FILETIME of the password write moment (if plausible).
     pub updated_at: Option<i64>,
-    /// Возможные DPAPI-NG-блоки в порядке приоритета.
+    /// Possible DPAPI-NG blobs in priority order.
     pub candidates: Vec<&'a [u8]>,
-    /// Человекочитаемая расшифровка заголовка для диагностики.
+    /// Human-readable header breakdown for diagnostics.
     pub diagnostics: String,
 }
 
-/// Разбирает конверт `msLAPS-EncryptedPassword` и собирает кандидатов.
+/// Parses the msLAPS-EncryptedPassword envelope and collects candidates.
 ///
-/// `Err` - только если значение физически короче заголовка. Любые
-/// странности размера/timestamp превращаются в набор кандидатов:
-/// попытка расшифровки даст точную ошибку `lapsutil`, а не «некорректный
-/// заголовок».
+/// `Err` only when the value is physically shorter than the header. Any
+/// size/timestamp oddities become a candidate set: the decryption attempt
+/// yields a precise `lapsutil` error instead of an invalid-header message.
 pub fn parse_encrypted_laps_blob<'a>(raw: &'a [u8]) -> Result<EncryptedLapsBlob<'a>, String> {
     if raw.len() < ENCRYPTED_ATTRIBUTE_HEADER_LEN {
         return Err(format!(
@@ -140,26 +139,26 @@ pub fn parse_encrypted_laps_blob<'a>(raw: &'a [u8]) -> Result<EncryptedLapsBlob<
         }
     };
 
-    // Основной вариант: размер - только блок.
+    // Main variant: size covers the blob only.
     if size_le > 0 && size_le <= payload.len() {
         add(&payload[..size_le]);
     }
-    // Размер включает 16-байтовый заголовок.
+    // Size includes the 16-byte header.
     if size_le >= ENCRYPTED_ATTRIBUTE_HEADER_LEN
         && size_le - ENCRYPTED_ATTRIBUTE_HEADER_LEN <= payload.len()
     {
         add(&payload[..size_le - ENCRYPTED_ATTRIBUTE_HEADER_LEN]);
     }
-    // Альтернативное поле размера (offset 12) и big-endian.
+    // Alternative size field (offset 12) and big-endian.
     if size_alt > 0 && size_alt <= payload.len() {
         add(&payload[..size_alt]);
     }
     if size_be > 0 && size_be <= payload.len() {
         add(&payload[..size_be]);
     }
-    // Ищем настоящий CMS/DER-блок по сигнатуре 0x30 в первых 64 байтах.
-    // Это ловит нестандартную длину заголовка (16/20/24 байта) и лишние
-    // поля, из-за которых фиксированный offset 16 давал NTE_BAD_DATA.
+    // Locate the real CMS/DER blob by the 0x30 signature in the first 64
+    // bytes. This catches nonstandard header lengths (16/20/24 bytes) and
+    // extra fields that made a fixed offset 16 yield NTE_BAD_DATA.
     for offset in 0..raw.len().min(64) {
         if raw[offset] != 0x30 {
             continue;
@@ -170,22 +169,22 @@ pub fn parse_encrypted_laps_blob<'a>(raw: &'a [u8]) -> Result<EncryptedLapsBlob<
                 add(&rest[..total]);
             }
         } else if rest.get(1) == Some(&0x80) {
-            // BER indefinite-length CMS: точную длину без разбора EOC не
-            // узнать, поэтому отдаём весь хвост от сигнатуры. Добавляем
-            // только сам SEQUENCE, а не каждый байт 0x30 в заголовке.
+            // BER indefinite-length CMS: the exact length cannot be known
+            // without parsing EOC, so we hand over the whole tail from the
+            // signature. Add only the SEQUENCE itself, not every 0x30 byte.
             add(rest);
         }
     }
-    // Последний шанс: весь хвост после заголовка.
+    // Last resort: the whole tail after the header.
     add(payload);
-    // Совсем старые/сторонние агенты могли писать 12/8/4-байтовый
-    // заголовок или «голый» блок: пробуем и эти смещения.
+    // Very old/third-party agents may have written a 12/8/4-byte header or
+    // a bare blob: try those offsets as well.
     for offset in [12, 8, 4] {
         if let Some(rest) = raw.get(offset..) {
             add(rest);
         }
     }
-    // Всё значение целиком - если конкретный API ждёт его в таком виде.
+    // The entire value - in case a specific API expects it in this form.
     add(raw);
 
     if candidates.is_empty() {
@@ -216,7 +215,7 @@ pub fn parse_encrypted_laps_blob<'a>(raw: &'a [u8]) -> Result<EncryptedLapsBlob<
     })
 }
 
-/// Длина ASN.1 SEQUENCE (CMS EnvelopedData) от первого байта 0x30.
+/// Length of the ASN.1 SEQUENCE (CMS EnvelopedData) from the first 0x30 byte.
 fn der_sequence_len(data: &[u8]) -> Option<usize> {
     if data.first() != Some(&0x30) {
         return None;
@@ -236,8 +235,8 @@ fn der_sequence_len(data: &[u8]) -> Option<usize> {
     length.checked_add(2 + count)
 }
 
-/// Первые 24 байта значения в hex - для диагностики (без секретов:
-/// это шифртекст/заголовок, не пароль).
+/// First 24 bytes of the value in hex - for diagnostics (no secrets: this
+/// is ciphertext/header, not a password).
 fn hex_preview(raw: &[u8]) -> String {
     raw.iter()
         .take(24)
@@ -246,13 +245,12 @@ fn hex_preview(raw: &[u8]) -> String {
         .join(" ")
 }
 
-/// Разбирает расшифрованное содержимое `msLAPS-EncryptedPassword`.
+/// Parses the decrypted content of `msLAPS-EncryptedPassword`.
 ///
-/// Windows LAPS пишет UTF-16LE JSON (`{"n":...,"t":...,"p":...}`), но
-/// встречаются агенты, сохраняющие UTF-8. Пробуем UTF-16LE, затем UTF-8;
-/// BOM и завершающие NUL отбрасываются.
-/// На не-Windows сборке функция используется только тестами: сам вызов
-/// дешифровки живёт в Windows-модуле.
+/// Windows LAPS writes UTF-16LE JSON (`{"n":...,"t":...,"p":...}`), but
+/// some agents save UTF-8. Try UTF-16LE first, then UTF-8; BOM and trailing
+/// NULs are stripped. On non-Windows builds this function is used only by
+/// tests: the actual decryption call lives in the Windows module.
 #[cfg_attr(not(windows), allow(dead_code))]
 pub fn parse_windows_plain_payload(raw: &[u8]) -> Option<WindowsPlainPassword> {
     parse_windows_plain_utf16le(raw).or_else(|| {
@@ -263,7 +261,7 @@ pub fn parse_windows_plain_payload(raw: &[u8]) -> Option<WindowsPlainPassword> {
 
 #[cfg_attr(not(windows), allow(dead_code))]
 fn parse_windows_plain_utf16le(raw: &[u8]) -> Option<WindowsPlainPassword> {
-    // Нечётная длина - почти наверняка не UTF-16LE: не рискуем.
+    // Odd length is almost certainly not UTF-16LE: do not risk it.
     if raw.len() < 2 || !raw.len().is_multiple_of(2) {
         return None;
     }
@@ -278,11 +276,11 @@ fn parse_windows_plain_utf16le(raw: &[u8]) -> Option<WindowsPlainPassword> {
     parse_windows_plain_json(text.as_str().trim_matches(['\0', '\u{feff}']).trim())
 }
 
-/// Разбор JSON из `msLAPS-Password`.
+/// Parses the JSON from `msLAPS-Password`.
 ///
-/// Возвращает `None`, если JSON невалиден или в нём нет пароля -
-/// такой атрибут трактуется как отсутствие данных (см. `pick_flavor`).
-/// Совместимость с «TimeStamp» в десятичном виде.
+/// Returns `None` when the JSON is invalid or contains no password - such
+/// an attribute is treated as missing data (see `pick_flavor`).
+/// Compatible with a decimal-form `TimeStamp`.
 pub fn parse_windows_plain_json(raw: &str) -> Option<WindowsPlainPassword> {
     let parsed: WindowsLapsJson = serde_json::from_str(raw.trim()).ok()?;
     let password = Zeroizing::new(parsed.p.filter(|p| !p.is_empty())?);
@@ -304,11 +302,11 @@ pub fn parse_windows_plain_json(raw: &str) -> Option<WindowsPlainPassword> {
     })
 }
 
-/// Определяет вариант хранения по набору присутствующих атрибутов.
+/// Determines the storage flavor by the set of present attributes.
 ///
-/// Приоритет: открытый Windows LAPS > legacy > шифрованный Windows LAPS.
-/// (Открытый новый формат предпочтительнее legacy-остатков миграции;
-/// шифрованный - только если открытых паролей нет вовсе.)
+/// Priority: plain Windows LAPS > legacy > encrypted Windows LAPS. (The
+/// plain new format beats migration leftovers from legacy; encrypted is
+/// used only when no plain passwords exist at all.)
 pub fn pick_flavor(
     windows_plain_password: Option<&WindowsPlainPassword>,
     legacy_password: Option<&str>,
@@ -325,13 +323,12 @@ pub fn pick_flavor(
     }
 }
 
-/// Собирает [`LapsInfo`] из записи каталога.
-/// Срок истечения: для Windows LAPS - новый атрибут, для legacy - старый.
-/// В смешанном домене берём тот, что соответствует выбранному варианту,
-/// с запасным падением на второй.
-/// Писать срок истечения умеем в атрибут того семейства, которое
-/// присутствует на объекте (операция сброса/продления).
-/// Шифрованный пароль не читается нативно - наружу не отдаём ничего.
+/// Builds [`LapsInfo`] from a directory entry.
+/// Expiration: the new attribute for Windows LAPS, the old one for legacy.
+/// In a mixed domain we take the one matching the chosen flavor and fall
+/// back to the other. We can write the expiration into the attribute of
+/// the family present on the object (reset/extend operation). The encrypted
+/// password is not read natively - nothing is exposed externally.
 pub fn build_laps_info(entry: &NormalizedEntry) -> LapsInfo {
     let computer_name = entry
         .text(ATTR_SAM_ACCOUNT_NAME)
@@ -339,11 +336,11 @@ pub fn build_laps_info(entry: &NormalizedEntry) -> LapsInfo {
         .or_else(|| entry.text(ATTR_CN))
         .unwrap_or_else(|| cn_from_dn(&entry.dn));
 
-    let windows_plain = entry
+    let mut windows_plain = entry
         .text(ATTR_WIN_PASSWORD)
         .as_deref()
         .and_then(parse_windows_plain_json);
-    let legacy_password = entry.text(ATTR_LEGACY_PASSWORD).map(Zeroizing::new);
+    let mut legacy_password = entry.text_exact(ATTR_LEGACY_PASSWORD).map(Zeroizing::new);
     let encrypted_present = entry.has(ATTR_WIN_ENCRYPTED);
 
     let flavor = pick_flavor(
@@ -371,16 +368,23 @@ pub fn build_laps_info(entry: &NormalizedEntry) -> LapsInfo {
     let win_expiration_present = win_expiration.is_some();
     let legacy_expiration_present = legacy_expiration.is_some();
     let rotation_possible = win_expiration_present || legacy_expiration_present;
+    // Presence flags are computed before moving secrets so we do not clone
+    // the password just for diagnostics.
+    let legacy_present = legacy_password.is_some() || legacy_expiration.is_some();
+    let windows_plain_present = windows_plain.is_some() || win_expiration.is_some();
 
-    // Без `expect`: если инвариант flavor↔windows_plain когда-нибудь
-    // нарушится, карточка просто останется без пароля, а не уронит процесс.
-    let (password, account_name, updated_at) = match (flavor, windows_plain.as_ref()) {
-        (LapsFlavor::WindowsPlain, Some(plain)) => (
-            Some(plain.password.clone()),
-            plain.account_name.clone(),
-            plain.updated_at,
-        ),
-        (LapsFlavor::Legacy, _) => (legacy_password.clone(), None, None),
+    // No `expect`: if the flavor↔windows_plain invariant ever breaks, the
+    // card simply shows no password instead of crashing the process.
+    let (password, account_name, updated_at) = match (flavor, windows_plain.take()) {
+        (LapsFlavor::WindowsPlain, Some(plain)) => {
+            let WindowsPlainPassword {
+                account_name,
+                password,
+                updated_at,
+            } = plain;
+            (Some(password), account_name, updated_at)
+        }
+        (LapsFlavor::Legacy, _) => (legacy_password.take(), None, None),
         _ => (None, None, None),
     };
 
@@ -397,8 +401,8 @@ pub fn build_laps_info(entry: &NormalizedEntry) -> LapsInfo {
         decrypted: false,
         decrypt_method: None,
         decrypt_error: None,
-        legacy_present: legacy_password.is_some() || legacy_expiration.is_some(),
-        windows_plain_present: windows_plain.is_some() || win_expiration.is_some(),
+        legacy_present,
+        windows_plain_present,
         encrypted_present,
         rotation_possible,
         win_expiration_present,
@@ -406,7 +410,7 @@ pub fn build_laps_info(entry: &NormalizedEntry) -> LapsInfo {
     }
 }
 
-/// Аварийное извлечение имени из DN (`CN=WS01,OU=...` -> `WS01`).
+/// Fallback extraction of the name from a DN (`CN=WS01,OU=...` -> `WS01`).
 fn cn_from_dn(dn: &str) -> String {
     dn.split(',')
         .next()
@@ -433,7 +437,7 @@ mod tests {
     }
 
     #[test]
-    /// Формат из MS LAPS schema reference.
+    /// Format from the MS LAPS schema reference.
     fn parses_documented_windows_laps_json() {
         let raw = r#"{"n":"Administrator","t":"1d8161b41c41cde","p":"A6a3#7%eb!57be4a4B95Z4"}"#;
         let parsed = parse_windows_plain_json(raw).expect("валидный JSON");
@@ -527,9 +531,9 @@ mod tests {
     }
 
     #[test]
-    /// Имитируем бинарный зашифрованный пароль + срок истечения.
-    /// Сброс срока возможен и для шифрованного варианта: агент сам
-    /// сгенерирует новый пароль, чтение здесь не нужно.
+    /// Simulate a binary encrypted password + expiration. Expiration reset
+    /// is possible for the encrypted variant too: the agent generates a new
+    /// password itself, so reading is not needed here.
     fn encrypted_only_computer_has_no_password() {
         let with_encrypted = NormalizedEntry::from_search(SearchEntry {
             dn: "CN=WS03,OU=Workstations,DC=company,DC=ru".to_string(),
@@ -570,8 +574,8 @@ mod tests {
     }
 
     #[test]
-    /// Конверт MS-ADA2: 8 байт времени, 4 размера, 4 резерва, затем блок.
-    /// Смещение блока - 16, а не 0/4/8/12.
+    /// MS-ADA2 envelope: 8 bytes time, 4 size, 4 reserved, then the blob.
+    /// Blob offset is 16, not 0/4/8/12.
     fn parses_encrypted_attribute_envelope() {
         let blob = vec![0xAB; 96];
         let raw = encrypted_attribute(133_256_448_000_000_000, blob.len() as u32, &blob);
@@ -582,8 +586,8 @@ mod tests {
     }
 
     #[test]
-    /// Некоторые агенты пишут в `EncryptedPasswordSize` размер вместе
-    /// с 16-байтовым заголовком. Это не ошибка: берём size-16.
+    /// Some agents write the size including the 16-byte header into
+    /// `EncryptedPasswordSize`. Not an error: take size-16.
     fn accepts_size_including_header() {
         let blob = vec![0xAB; 96];
         let raw = encrypted_attribute(133_256_448_000_000_000, blob.len() as u32 + 16, &blob);
@@ -592,7 +596,7 @@ mod tests {
     }
 
     #[test]
-    /// Размер может лежать в поле offset 12 (reserved у других агентов).
+    /// The size may sit in the offset-12 field (reserved for other agents).
     fn accepts_alternative_size_field() {
         let blob = vec![0xAB; 96];
         let mut raw = Vec::new();
@@ -605,7 +609,7 @@ mod tests {
     }
 
     #[test]
-    /// Нулевой timestamp не мешает дешифровке: время просто неизвестно.
+    /// Zero timestamp does not block decryption: the time is simply unknown.
     fn accepts_zero_timestamp() {
         let blob = vec![0xAB; 96];
         let raw = encrypted_attribute(0, blob.len() as u32, &blob);
@@ -615,8 +619,8 @@ mod tests {
     }
 
     #[test]
-    /// Странный/нулевой/слишком большой размер - не отказ: последний
-    /// кандидат - весь хвост после заголовка. Точную ошибку даст lapsutil.
+    /// Odd/zero/too large size is not a rejection: the last candidate is the
+    /// whole tail after the header. lapsutil gives the precise error.
     fn falls_back_to_payload_on_inconsistent_size() {
         let blob = vec![0xAB; 96];
         for declared in [0_u32, 8, 4096] {
@@ -628,16 +632,16 @@ mod tests {
     }
 
     #[test]
-    /// Нестандартный заголовок 20 байт: настоящий CMS-блок начинается
-    /// с 0x30, DER-длина должна вычислить точный срез.
+    /// Nonstandard 20-byte header: the real CMS block starts with 0x30, the
+    /// DER length must compute the exact cut.
     fn finds_der_block_after_nonstandard_header() {
         let mut blob = vec![0x30, 0x82, 0x00, 0x60];
         blob.extend(std::iter::repeat_n(0xAB, 0x60)); // total = 100
         let mut raw = Vec::new();
         raw.extend_from_slice(&133_256_448_000_000_000u64.to_le_bytes());
-        raw.extend_from_slice(&0u32.to_le_bytes()); // size8 - мусор
+        raw.extend_from_slice(&0u32.to_le_bytes()); // size8 - garbage
         raw.extend_from_slice(&0u32.to_le_bytes()); // size12
-        raw.extend_from_slice(&[0xDE, 0xAD, 0xBE, 0xEF]); // лишние 4 байта
+        raw.extend_from_slice(&[0xDE, 0xAD, 0xBE, 0xEF]); // extra 4 bytes
         raw.extend_from_slice(&blob);
 
         let parsed = parse_encrypted_laps_blob(&raw).expect("DER-блок найден");
@@ -659,7 +663,7 @@ mod tests {
     }
 
     #[test]
-    /// Хвост после объявленного размера (выравнивание) не попадает в блок.
+    /// The tail after the declared size (padding) is not part of the blob.
     fn encrypted_attribute_uses_declared_length() {
         let blob = vec![0xCD; 80];
         let mut raw = encrypted_attribute(133_256_448_000_000_000, 64, &blob);
@@ -669,7 +673,7 @@ mod tests {
     }
 
     #[test]
-    /// Расшифрованный payload - UTF-16LE JSON; BOM и NUL отбрасываются.
+    /// Decrypted payload is UTF-16LE JSON; BOM and NULs are stripped.
     fn parses_utf16le_decrypted_payload() {
         let json = r#"{"n":"Administrator","t":"1d8161b41c41cde","p":"N3wP@ss!"}"#;
         let mut raw: Vec<u8> = vec![0xFF, 0xFE];

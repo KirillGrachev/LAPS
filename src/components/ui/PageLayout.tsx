@@ -7,7 +7,7 @@ interface PageLayoutProps {
     title?: string;
     subtitle?: string;
     rightElement?: React.ReactNode;
-    /** Кнопка «назад» слева от заголовка, как в PhoneBook. */
+    /** Back button to the left of the title, as in PhoneBook. */
     onBack?: () => void;
     backLabel?: string;
     children: React.ReactNode;

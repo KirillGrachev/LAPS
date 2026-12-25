@@ -1,22 +1,35 @@
-//! Небольшое сохранение размера/позиции главного окна.
+//! Small persistence of the main window size/position.
 //!
-//! Раньше это делал `tauri-plugin-window-state`, но он писал в
-//! `app_config_dir()` от `identifier` (`%APPDATA%\com.kmaruda.laps`) и
-//! возвращал старую папку. Здесь состояние лежит рядом с `config.json`
-//! в `%APPDATA%\KMAruda LAPS`.
+//! This used to be done by `tauri-plugin-window-state`, but it wrote to
+//! `app_config_dir()` derived from `identifier` (`%APPDATA%\com.kmaruda.laps`)
+//! and returned the old folder. Here the state lives next to `config.json`
+//! in `%APPDATA%\KMAruda LAPS`.
 
 use std::fs;
-use std::sync::{Mutex, OnceLock};
+use std::path::PathBuf;
+
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, Manager, PhysicalPosition, PhysicalSize, Window};
+use tauri::{AppHandle, Manager, PhysicalPosition, PhysicalSize, WebviewWindow, Window};
 
 use crate::state::AppState;
 
 const STATE_FILE: &str = "window.json";
-const FALLBACK_WIDTH: f64 = 980.0;
-const FALLBACK_HEIGHT: f64 = 720.0;
+const FALLBACK_WIDTH: u32 = 980;
+const FALLBACK_HEIGHT: u32 = 720;
+const MIN_WIDTH: u32 = 900;
+const MIN_HEIGHT: u32 = 680;
+const MAXIMIZE_MARGIN_X: u32 = 32;
+const MAXIMIZE_MARGIN_Y: u32 = 80;
+const MAXIMIZE_POLL_ATTEMPTS: usize = 70;
+const MAXIMIZE_SETTLE_MS: u64 = 120;
+const POLL_INTERVAL_MS: u64 = 100;
+
+/// Path of the window state file next to `config.json`.
+fn window_state_path(config_dir: &std::path::Path) -> PathBuf {
+    config_dir.join(STATE_FILE)
+}
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 struct SavedWindowState {
@@ -28,30 +41,237 @@ struct SavedWindowState {
 }
 
 #[derive(Debug, Clone, Copy)]
-struct NormalBounds {
+pub(crate) struct NormalBounds {
     width: u32,
     height: u32,
     x: i32,
     y: i32,
 }
 
-static NORMAL_BOUNDS: OnceLock<Mutex<Option<NormalBounds>>> = OnceLock::new();
-
-fn normal_bounds() -> &'static Mutex<Option<NormalBounds>> {
-    NORMAL_BOUNDS.get_or_init(|| Mutex::new(None))
+/// Monitor rectangle decoupled from Tauri so the helpers stay pure and testable.
+#[derive(Debug, Clone, Copy)]
+struct MonitorRect {
+    x: i32,
+    y: i32,
+    width: u32,
+    height: u32,
 }
 
-fn remember(bounds: NormalBounds) {
-    if let Ok(mut slot) = normal_bounds().lock() {
+fn remember(app: &AppHandle, bounds: NormalBounds) {
+    let Some(state) = app.try_state::<AppState>() else {
+        return;
+    };
+    if let Ok(mut slot) = state.last_normal_bounds.write() {
         *slot = Some(bounds);
+    };
+}
+
+fn last_normal(app: &AppHandle) -> Option<NormalBounds> {
+    let state = app.try_state::<AppState>()?;
+    state.last_normal_bounds.read().ok().and_then(|slot| *slot)
+}
+
+/// Whether the saved bounds look like a maximized window (pure, no Tauri).
+fn saved_bounds_look_maximized(saved: &SavedWindowState, monitors: &[MonitorRect]) -> bool {
+    saved.maximized
+        && monitors.iter().any(|monitor| {
+            saved.width >= monitor.width.saturating_sub(MAXIMIZE_MARGIN_X)
+                && saved.height >= monitor.height.saturating_sub(MAXIMIZE_MARGIN_Y)
+        })
+}
+
+/// Whether the saved bounds are visible on some monitor (pure, no Tauri).
+fn saved_bounds_visible(saved: &SavedWindowState, monitors: &[MonitorRect]) -> bool {
+    monitors.iter().any(|monitor| {
+        let left = monitor.x as i64;
+        let top = monitor.y as i64;
+        let right = left + monitor.width as i64;
+        let bottom = top + monitor.height as i64;
+        (saved.x as i64) < right
+            && (saved.x as i64 + saved.width as i64) > left
+            && (saved.y as i64) < bottom
+            && (saved.y as i64 + saved.height as i64) > top
+    })
+}
+
+/// Collects monitor rectangles from Tauri into pure `MonitorRect`s so
+/// `resolve_restore_plan` operates only on ready data.
+fn collect_monitor_rects(window: &WebviewWindow) -> Vec<MonitorRect> {
+    window
+        .available_monitors()
+        .unwrap_or_default()
+        .iter()
+        .map(|monitor| {
+            let size = monitor.size();
+            let position = monitor.position();
+            MonitorRect {
+                x: position.x,
+                y: position.y,
+                width: size.width,
+                height: size.height,
+            }
+        })
+        .collect()
+}
+
+/// Restore plan: what to apply to the window and which bounds to remember.
+/// Pure enum without Tauri - `resolve_restore_plan` computes it,
+/// and `restore` only applies it.
+#[derive(Debug, Clone, Copy)]
+enum RestorePlan {
+    /// Previously maximized window: default size + centering,
+    /// final bounds are taken from the window's `outer_position`.
+    FallbackWithCenter { width: u32, height: u32 },
+    /// Saved bounds are visible on the monitors: saved size +
+    /// saved position, final bounds are the saved ones themselves.
+    SavedWithSavedPosition {
+        width: u32,
+        height: u32,
+        x: i32,
+        y: i32,
+    },
+    /// Saved bounds are off the monitors (monitor disconnected): saved
+    /// size + centering, final bounds from `outer_position`.
+    SavedWithCenter { width: u32, height: u32 },
+}
+
+/// Pure computation of the restore plan from the saved bounds and
+/// monitor rectangles. Returns `None` when the saved bounds are below
+/// the allowed minimum - then the window is not restored.
+fn resolve_restore_plan(saved: &SavedWindowState, monitors: &[MonitorRect]) -> Option<RestorePlan> {
+    if saved.width < MIN_WIDTH || saved.height < MIN_HEIGHT {
+        return None;
+    }
+    // Older versions could save the size of an already maximized window.
+    // If the "normal" size matches the screen, take the default; otherwise
+    // restore would produce a huge window without the maximized state.
+    let looks_like_maximized = saved_bounds_look_maximized(saved, monitors);
+    if looks_like_maximized {
+        return Some(RestorePlan::FallbackWithCenter {
+            width: FALLBACK_WIDTH,
+            height: FALLBACK_HEIGHT,
+        });
+    }
+    // Monitors may have been disconnected: do not open the window outside
+    // all screens. With an empty monitor array `saved_bounds_visible` is
+    // always `false`, so the `visible` check here is redundant. An off-screen
+    // `(x, y)` with no monitors means centering, not the saved position
+    // beyond the screens.
+    if !monitors.is_empty() && saved_bounds_visible(saved, monitors) {
+        return Some(RestorePlan::SavedWithSavedPosition {
+            width: saved.width,
+            height: saved.height,
+            x: saved.x,
+            y: saved.y,
+        });
+    }
+    Some(RestorePlan::SavedWithCenter {
+        width: saved.width,
+        height: saved.height,
+    })
+}
+
+/// Reads and parses `window.json`. Pure parsing without Tauri.
+fn load_saved_state(path: &std::path::Path) -> Result<SavedWindowState, String> {
+    let raw = match fs::read(path) {
+        Ok(raw) => raw,
+        Err(error) => {
+            return Err(format!(
+                "не удалось прочитать {}: {}",
+                path.display(),
+                error
+            ));
+        }
+    };
+    match serde_json::from_slice::<SavedWindowState>(&raw) {
+        Ok(saved) => Ok(saved),
+        Err(error) => Err(format!(
+            "не удалось распарсить {}: {}",
+            path.display(),
+            error
+        )),
     }
 }
 
-fn last_normal() -> Option<NormalBounds> {
-    normal_bounds().lock().ok().and_then(|slot| *slot)
+/// Applies the restore plan to the window: sets size/position,
+/// centers when needed, reads the final `outer_position`.
+/// Exact Tauri calls are logged via `tracing::warn!`.
+fn apply_restore_plan(window: &WebviewWindow, plan: RestorePlan) -> NormalBounds {
+    match plan {
+        RestorePlan::FallbackWithCenter { width, height } => {
+            if let Err(error) = window.set_size(tauri::Size::Logical(tauri::LogicalSize {
+                width: width as f64,
+                height: height as f64,
+            })) {
+                tracing::warn!(%error, "не удалось выставить дефолт размера при восстановлении");
+            }
+            if let Err(error) = window.center() {
+                tracing::warn!(%error, "не удалось центрировать окно при восстановлении");
+            }
+            let (x, y) = match window.outer_position() {
+                Ok(p) => (p.x, p.y),
+                Err(error) => {
+                    tracing::warn!(%error, "не удалось прочитать outer_position при восстановлении");
+                    (0, 0)
+                }
+            };
+            NormalBounds {
+                width,
+                height,
+                x,
+                y,
+            }
+        }
+        RestorePlan::SavedWithSavedPosition {
+            width,
+            height,
+            x,
+            y,
+        } => {
+            if let Err(error) =
+                window.set_size(tauri::Size::Physical(PhysicalSize::new(width, height)))
+            {
+                tracing::warn!(%error, "не удалось выставить сохранённый размер при восстановлении");
+            }
+            if let Err(error) =
+                window.set_position(tauri::Position::Physical(PhysicalPosition::new(x, y)))
+            {
+                tracing::warn!(%error, "не удалось выставить сохранённую позицию при восстановлении");
+            }
+            NormalBounds {
+                width,
+                height,
+                x,
+                y,
+            }
+        }
+        RestorePlan::SavedWithCenter { width, height } => {
+            if let Err(error) =
+                window.set_size(tauri::Size::Physical(PhysicalSize::new(width, height)))
+            {
+                tracing::warn!(%error, "не удалось выставить сохранённый размер при восстановлении");
+            }
+            if let Err(error) = window.center() {
+                tracing::warn!(%error, "не удалось центрировать окно при восстановлении");
+            }
+            let (x, y) = match window.outer_position() {
+                Ok(p) => (p.x, p.y),
+                Err(error) => {
+                    tracing::warn!(%error, "не удалось прочитать outer_position при восстановлении");
+                    (0, 0)
+                }
+            };
+            NormalBounds {
+                width,
+                height,
+                x,
+                y,
+            }
+        }
+    }
 }
 
-/// Запоминает границы окна, пока оно не развёрнуто и не fullscreen.
+/// Remembers the window bounds while it is neither maximized nor fullscreen.
 pub fn track(window: &Window) {
     if window.is_maximized().unwrap_or(false) || window.is_fullscreen().unwrap_or(false) {
         return;
@@ -59,127 +279,69 @@ pub fn track(window: &Window) {
     let (Ok(size), Ok(position)) = (window.inner_size(), window.outer_position()) else {
         return;
     };
-    remember(NormalBounds {
-        width: size.width,
-        height: size.height,
-        x: position.x,
-        y: position.y,
-    });
+    remember(
+        window.app_handle(),
+        NormalBounds {
+            width: size.width,
+            height: size.height,
+            x: position.x,
+            y: position.y,
+        },
+    );
 }
 
-/// Восстанавливает нормальные границы до показа окна. Возвращает `true`,
-/// если после показа окно нужно развернуть.
-pub fn restore(app: &AppHandle) -> bool {
+/// Restores normal bounds before the window is shown.
+/// Returns `Ok(true)` if the window must be maximized after being shown.
+/// Returns `Ok(false)` if maximizing is not needed. Returns `Err`
+/// on an explicit read or parse error of `window.json`. A missing file
+/// is `Ok(false)`, not an error.
+pub fn restore(app: &AppHandle) -> Result<bool, String> {
     let Some(window) = app.get_webview_window(crate::MAIN_WINDOW) else {
-        return false;
+        return Ok(false);
     };
     let Some(state) = app.try_state::<AppState>() else {
-        return false;
+        return Ok(false);
     };
-    let path = state.config_dir.join(STATE_FILE);
-    let Ok(raw) = fs::read(&path) else {
-        return false;
-    };
-    let Ok(saved) = serde_json::from_slice::<SavedWindowState>(&raw) else {
-        return false;
-    };
-    if saved.width < 900 || saved.height < 680 {
-        return false;
-    }
-
-    let monitors = window.available_monitors().unwrap_or_default();
-    // Старые версии могли сохранить размер уже развёрнутого окна. Если
-    // «нормальный» размер совпадает с экраном, берём дефолт, иначе после
-    // восстановления получится огромное окно без состояния maximized.
-    let looks_like_maximized = saved.maximized
-        && monitors.iter().any(|monitor| {
-            let size = monitor.size();
-            saved.width >= size.width.saturating_sub(32)
-                && saved.height >= size.height.saturating_sub(80)
-        });
-
-    let normal = if looks_like_maximized {
-        let _ = window.set_size(tauri::Size::Logical(tauri::LogicalSize {
-            width: FALLBACK_WIDTH,
-            height: FALLBACK_HEIGHT,
-        }));
-        let _ = window.center();
-        NormalBounds {
-            width: FALLBACK_WIDTH as u32,
-            height: FALLBACK_HEIGHT as u32,
-            x: window.outer_position().map(|p| p.x).unwrap_or(0),
-            y: window.outer_position().map(|p| p.y).unwrap_or(0),
-        }
-    } else {
-        let _ = window.set_size(tauri::Size::Physical(PhysicalSize::new(
-            saved.width,
-            saved.height,
-        )));
-
-        // Монитор могли отключить: не открываем окно за пределами всех экранов.
-        let visible = monitors.iter().any(|monitor| {
-            let position = monitor.position();
-            let size = monitor.size();
-            let left = position.x as i64;
-            let top = position.y as i64;
-            let right = left + size.width as i64;
-            let bottom = top + size.height as i64;
-            (saved.x as i64) < right
-                && (saved.x as i64 + saved.width as i64) > left
-                && (saved.y as i64) < bottom
-                && (saved.y as i64 + saved.height as i64) > top
-        });
-
-        if visible || monitors.is_empty() {
-            let _ = window.set_position(tauri::Position::Physical(PhysicalPosition::new(
-                saved.x, saved.y,
-            )));
-            NormalBounds {
-                width: saved.width,
-                height: saved.height,
-                x: saved.x,
-                y: saved.y,
-            }
-        } else {
-            let _ = window.center();
-            NormalBounds {
-                width: saved.width,
-                height: saved.height,
-                x: window.outer_position().map(|p| p.x).unwrap_or(0),
-                y: window.outer_position().map(|p| p.y).unwrap_or(0),
-            }
-        }
+    let path = window_state_path(&state.config_dir);
+    let saved = load_saved_state(&path)?;
+    let monitors = collect_monitor_rects(&window);
+    let Some(plan) = resolve_restore_plan(&saved, &monitors) else {
+        return Ok(false);
     };
 
-    remember(normal);
-    saved.maximized
+    let normal = apply_restore_plan(&window, plan);
+
+    remember(app, normal);
+    Ok(saved.maximized)
 }
 
-/// Разворачивает окно только после того, как оно реально показано.
+/// Maximizes the window only after it is actually shown.
 pub fn maximize_after_show(app: AppHandle) {
-    std::thread::spawn(move || {
+    tauri::async_runtime::spawn(async move {
         let Some(window) = app.get_webview_window(crate::MAIN_WINDOW) else {
             return;
         };
-        for _ in 0..70 {
+        for _ in 0..MAXIMIZE_POLL_ATTEMPTS {
             if window.is_visible().unwrap_or(false) {
-                std::thread::sleep(Duration::from_millis(120));
-                let _ = window.maximize();
+                tokio::time::sleep(Duration::from_millis(MAXIMIZE_SETTLE_MS)).await;
+                if let Err(error) = window.maximize() {
+                    tracing::warn!(%error, "не удалось развернуть окно после показа");
+                }
                 return;
             }
-            std::thread::sleep(Duration::from_millis(100));
+            tokio::time::sleep(Duration::from_millis(POLL_INTERVAL_MS)).await;
         }
     });
 }
 
-/// Сохраняет состояние при штатном закрытии окна.
+/// Saves the state on a normal window close.
 pub fn save(window: &Window) {
     let Some(state) = window.app_handle().try_state::<AppState>() else {
         return;
     };
     let maximized = window.is_maximized().unwrap_or(false);
     let bounds = if maximized {
-        last_normal()
+        last_normal(window.app_handle())
     } else {
         let (Ok(size), Ok(position)) = (window.inner_size(), window.outer_position()) else {
             return;
@@ -204,8 +366,194 @@ pub fn save(window: &Window) {
     let Ok(raw) = serde_json::to_vec_pretty(&saved) else {
         return;
     };
-    let path = state.config_dir.join(STATE_FILE);
+    let path = window_state_path(&state.config_dir);
     if let Err(error) = fs::write(&path, raw) {
         tracing::warn!(path = %path.display(), %error, "не удалось сохранить состояние окна");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn maximized_window_matches_monitor() {
+        let saved = SavedWindowState {
+            width: 1920,
+            height: 1080,
+            x: 0,
+            y: 0,
+            maximized: true,
+        };
+        let monitors = [MonitorRect {
+            x: 0,
+            y: 0,
+            width: 1920,
+            height: 1080,
+        }];
+        assert!(saved_bounds_look_maximized(&saved, &monitors));
+    }
+
+    #[test]
+    fn normal_window_does_not_look_maximized() {
+        let saved = SavedWindowState {
+            width: 980,
+            height: 720,
+            x: 100,
+            y: 100,
+            maximized: false,
+        };
+        let monitors = [MonitorRect {
+            x: 0,
+            y: 0,
+            width: 1920,
+            height: 1080,
+        }];
+        assert!(!saved_bounds_look_maximized(&saved, &monitors));
+    }
+
+    #[test]
+    fn disabled_monitor_is_not_visible() {
+        let saved = SavedWindowState {
+            width: 900,
+            height: 680,
+            x: 5000,
+            y: 5000,
+            maximized: false,
+        };
+        let monitors = [MonitorRect {
+            x: 0,
+            y: 0,
+            width: 1920,
+            height: 1080,
+        }];
+        assert!(!saved_bounds_visible(&saved, &monitors));
+    }
+
+    #[test]
+    fn negative_coordinates_are_visible() {
+        let saved = SavedWindowState {
+            width: 900,
+            height: 680,
+            x: -50,
+            y: -50,
+            maximized: false,
+        };
+        let monitors = [MonitorRect {
+            x: 0,
+            y: 0,
+            width: 1920,
+            height: 1080,
+        }];
+        assert!(saved_bounds_visible(&saved, &monitors));
+    }
+
+    #[test]
+    fn window_below_monitor_is_not_visible() {
+        // Window fully below the monitor: its bottom edge is below the
+        // monitor's bottom edge, so there is no intersection.
+        let saved = SavedWindowState {
+            width: 900,
+            height: 680,
+            x: 100,
+            y: 1200,
+            maximized: false,
+        };
+        let monitors = [MonitorRect {
+            x: 0,
+            y: 0,
+            width: 1920,
+            height: 1080,
+        }];
+        assert!(!saved_bounds_visible(&saved, &monitors));
+    }
+
+    #[test]
+    fn normal_window_plan_keeps_saved_bounds() {
+        // Normal window with visible bounds: the plan keeps the saved
+        // size and position, final bounds are the saved ones themselves.
+        let saved = SavedWindowState {
+            width: 980,
+            height: 720,
+            x: 100,
+            y: 100,
+            maximized: false,
+        };
+        let monitors = [MonitorRect {
+            x: 0,
+            y: 0,
+            width: 1920,
+            height: 1080,
+        }];
+        match resolve_restore_plan(&saved, &monitors) {
+            Some(RestorePlan::SavedWithSavedPosition {
+                width,
+                height,
+                x,
+                y,
+            }) => {
+                assert_eq!(width, 980);
+                assert_eq!(height, 720);
+                assert_eq!(x, 100);
+                assert_eq!(y, 100);
+            }
+            _ => panic!("обычное окно должно давать SavedWithSavedPosition"),
+        }
+    }
+
+    #[test]
+    fn maximized_window_plan_falls_back_to_default() {
+        // Old maximized window: the plan takes the default + centering,
+        // size matches the screen.
+        let saved = SavedWindowState {
+            width: 1920,
+            height: 1080,
+            x: 0,
+            y: 0,
+            maximized: true,
+        };
+        let monitors = [MonitorRect {
+            x: 0,
+            y: 0,
+            width: 1920,
+            height: 1080,
+        }];
+        match resolve_restore_plan(&saved, &monitors) {
+            Some(RestorePlan::FallbackWithCenter { width, height }) => {
+                assert_eq!(width, FALLBACK_WIDTH);
+                assert_eq!(height, FALLBACK_HEIGHT);
+            }
+            _ => panic!("развёрнутое окно должно давать FallbackWithCenter"),
+        }
+    }
+
+    #[test]
+    fn window_state_path_joins_config_dir() {
+        // The path helper joins STATE_FILE to the config.json directory.
+        let config_dir = std::path::Path::new("D:\\Apps\\KMAruda LAPS");
+        let path = window_state_path(config_dir);
+        assert_eq!(path, config_dir.join(STATE_FILE));
+    }
+
+    #[test]
+    fn disabled_monitor_plan_centers_window() {
+        // Monitor disconnected (empty array): do not open the window outside
+        // the screens; the plan takes the saved size and centers the window,
+        // final bounds come from `outer_position` after centering.
+        let saved = SavedWindowState {
+            width: 980,
+            height: 720,
+            x: 5000,
+            y: 5000,
+            maximized: false,
+        };
+        let monitors: [MonitorRect; 0] = [];
+        match resolve_restore_plan(&saved, &monitors) {
+            Some(RestorePlan::SavedWithCenter { width, height }) => {
+                assert_eq!(width, 980);
+                assert_eq!(height, 720);
+            }
+            _ => panic!("отключённый монитор должен давать SavedWithCenter"),
+        }
     }
 }

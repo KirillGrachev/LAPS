@@ -10,9 +10,14 @@ interface ThemeContextType {
 
 const ThemeContext = createContext<ThemeContextType | undefined>(undefined);
 
+function resolveTheme(theme: Theme): 'light' | 'dark' {
+    if (theme !== 'system') return theme === 'dark' ? 'dark' : 'light';
+    return window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+}
+
 /**
- * Тема полностью управляется конфигурацией бэкенда (`config.theme`):
- * смена темы в настройках сохраняет конфиг и применяется здесь.
+ * Theme is fully driven by backend config (`config.theme`): a change in
+ * settings persists the config, which is applied here.
  */
 export function ThemeProvider({ children }: { children: React.ReactNode }) {
     const { config, isLoaded } = useConfig();
@@ -21,11 +26,10 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
     const isInitialMount = useRef(true);
     const transitionTimer = useRef<number | undefined>(undefined);
 
-    /** Мгновенно применяет тему до сохранения конфига. */
+    /** Applies the theme instantly, before the config is saved. */
     const previewTheme = (next: Theme) => {
         const root = window.document.documentElement;
-        const nextResolved: 'light' | 'dark' =
-            next === 'system' ? (window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light') : next;
+        const nextResolved = resolveTheme(next);
         setResolvedTheme(nextResolved);
         root.classList.add('theme-transitioning');
         root.classList.toggle('dark', nextResolved === 'dark');
@@ -38,21 +42,15 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
 
         const root = window.document.documentElement;
         const updateTheme = () => {
-            const currentResolved: 'light' | 'dark' =
-                theme === 'system'
-                    ? window.matchMedia('(prefers-color-scheme: dark)').matches
-                        ? 'dark'
-                        : 'light'
-                    : theme === 'dark'
-                      ? 'dark'
-                      : 'light';
+            const currentResolved = resolveTheme(theme);
 
             setResolvedTheme(currentResolved);
 
             const isChanging = (currentResolved === 'dark') !== root.classList.contains('dark');
             if (isChanging && !isInitialMount.current) {
                 root.classList.add('theme-transitioning');
-                setTimeout(() => root.classList.remove('theme-transitioning'), 500);
+                window.clearTimeout(transitionTimer.current);
+                transitionTimer.current = window.setTimeout(() => root.classList.remove('theme-transitioning'), 500);
             }
 
             if (currentResolved === 'dark') {
@@ -72,6 +70,11 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
         mediaQuery.addEventListener('change', handleChange);
         return () => mediaQuery.removeEventListener('change', handleChange);
     }, [theme, isLoaded]);
+
+    // Transition timer cleanup only on unmount: cleaning up the main effect
+    // would break the preview -> save flow (theme-transitioning would stay
+    // forever after the config is saved).
+    useEffect(() => () => window.clearTimeout(transitionTimer.current), []);
 
     return <ThemeContext.Provider value={{ theme, resolvedTheme, previewTheme }}>{children}</ThemeContext.Provider>;
 }

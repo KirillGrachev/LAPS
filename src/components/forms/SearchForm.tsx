@@ -15,8 +15,8 @@ interface SearchFormProps {
 }
 
 /**
- * Форма поиска: контролируемый инпут (RHF для одного поля - оверкилл),
- * Enter отправляет, Esc очищает результат.
+ * Search form: controlled input (react-hook-form would be overkill for a single field).
+ * Enter submits, Esc clears the result.
  */
 export function SearchForm({
     initialQuery,

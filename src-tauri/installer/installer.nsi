@@ -698,7 +698,11 @@ Section Install
   ReadRegStr $OldMainBinaryName SHCTX "${UNINSTKEY}" "MainBinaryName"
   ${If} $OldMainBinaryName != ""
   ${AndIf} $OldMainBinaryName != "${MAINBINARYNAME}.exe"
-    Delete "$INSTDIR\$OldMainBinaryName"
+    ; Validate no path traversal components before deletion
+    ${StrLoc} $R0 "$OldMainBinaryName" ".." ">"
+    ${If} $R0 = 0
+      Delete "$INSTDIR\$OldMainBinaryName"
+    ${EndIf}
   ${EndIf}
 
   ; Save current MAINBINARYNAME for future updates

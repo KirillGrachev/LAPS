@@ -1,4 +1,4 @@
-//! Команды журнала аудита: чтение страницы и открытие папки журнала.
+//! Audit log commands: read a page and open the log folder.
 
 use tauri::{AppHandle, Manager, State};
 use tauri_plugin_opener::OpenerExt;
@@ -9,7 +9,7 @@ use crate::state::AppState;
 
 use super::run_blocking;
 
-/// Страница журнала (новые записи сверху).
+/// Audit log page (newest entries first).
 #[tauri::command]
 pub async fn list_audit(
     state: State<'_, AppState>,
@@ -20,10 +20,10 @@ pub async fn list_audit(
     run_blocking(move || logger.list(limit, offset)).await
 }
 
-/// Открывает папку журнала в системном проводнике.
+/// Opens the log folder in the system file explorer.
 ///
-/// Если файла `audit.log` ещё нет, всё равно открываем каталог данных:
-/// кнопка «Папка журнала» не должна молча ничего не делать.
+/// If `audit.log` does not exist yet, we still open the data directory:
+/// the "Log folder" button must not silently do nothing.
 #[tauri::command]
 pub async fn open_audit_folder(app: AppHandle) -> Result<(), AppError> {
     let state = app.state::<AppState>();
@@ -32,11 +32,10 @@ pub async fn open_audit_folder(app: AppHandle) -> Result<(), AppError> {
         .parent()
         .ok_or_else(|| AppError::Internal("у журнала нет родительского каталога".into()))?;
 
-    std::fs::create_dir_all(dir)
-        .map_err(|e| AppError::Internal(format!("не удалось создать папку журнала: {e}")))?;
+    state.audit.ensure_dir()?;
 
     let opener = app.opener();
-    let dir_text = dir.to_string_lossy().into_owned();
+    let dir_text: String = dir.to_string_lossy().into();
     let result = if path.exists() {
         opener
             .reveal_item_in_dir(&path)

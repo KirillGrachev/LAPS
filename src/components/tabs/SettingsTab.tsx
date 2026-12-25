@@ -17,7 +17,7 @@ import type { AppConfig, ConnectionTest, SaveConfigRequest } from '../../types';
 
 const CLIPBOARD_OPTIONS = [0, 15, 30, 60, 120];
 
-/** Поля, которые реально сохраняются; schemaVersion в запрос не входит. */
+/** Fields that are actually persisted; schemaVersion is not part of the request. */
 function toSaveRequest(config: AppConfig): SaveConfigRequest {
     return {
         theme: config.theme,
@@ -34,7 +34,7 @@ function toSaveRequest(config: AppConfig): SaveConfigRequest {
 
 type SettingsView = 'menu' | 'ad' | 'security' | 'interface';
 
-/** Строка меню настроек: без декоративных иконок, только текст и переход. */
+/** Settings menu row: text only, with a navigation arrow. */
 function MenuRow({ title, onClick }: { title: string; onClick: () => void }) {
     return (
         <button
@@ -48,7 +48,7 @@ function MenuRow({ title, onClick }: { title: string; onClick: () => void }) {
     );
 }
 
-/** Строка-переключатель в стилистике справочника: текст слева, switch справа. */
+/** Toggle row in the reference-style layout: label on the left, switch on the right. */
 function ToggleRow({
     id,
     checked,
@@ -87,7 +87,7 @@ function ToggleRow({
     );
 }
 
-/** Поле с подписью и подсказкой в стилистике справочника: всё слева. */
+/** Labeled field with hint in the reference-style layout: everything on the left. */
 function Field({ id, label, hint, children }: { id: string; label: string; hint?: string; children: React.ReactNode }) {
     return (
         <div className="flex flex-col gap-1.5 w-full">
@@ -101,19 +101,18 @@ function Field({ id, label, hint, children }: { id: string; label: string; hint?
 }
 
 interface SettingsTabProps {
-    /** Режим до входа: показывается кнопка возврата ко входу. */
+    /** Pre-auth mode: a button to return to login is shown. */
     preAuth?: boolean;
     onBackToLogin?: () => void;
 }
 
 /**
- * Хаб настроек со страницами разделов.
+ * Settings hub with per-section pages.
  *
- * Автосохранение: черновик уехал от сохранённой конфигурации -
- * дебаунс 600 мс и тихий save; первый рендер не сохраняем.
- * my-auto: короткий контент (меню разделов) центрируется по
- * вертикали страницы, как в справочнике; длинный - скроллится
- * от верха без артефактов.
+ * Autosave: when the draft diverges from the saved config - 600 ms
+ * debounce and a silent save; the first render is not saved.
+ * my-auto: short content (section menu) is centered vertically like
+ * the reference view; long content scrolls from the top.
  */
 export function SettingsTab({ preAuth = false, onBackToLogin }: SettingsTabProps) {
     const { previewTheme } = useTheme();
@@ -128,25 +127,29 @@ export function SettingsTab({ preAuth = false, onBackToLogin }: SettingsTabProps
     const [testResult, setTestResult] = useState<ConnectionTest | null>(null);
     const [testError, setTestError] = useState<string | null>(null);
     const [testModeBusy, setTestModeBusy] = useState(false);
-    /** Черновик на момент завершения save: отличает «сохранено всё» от «печатали дальше». */
+    /** Draft at the moment save completes: tells "everything saved" from "typing continued". */
     const draftRef = useRef<SaveConfigRequest>(draft);
 
     useEffect(() => {
         draftRef.current = draft;
     }, [draft]);
 
-    // Внешнее изменение конфигурации принимаем, только если в черновике нет
-    // несохранённых правок: иначе ответ save затирал новые символы.
+    // Accept an external config change only when the draft has no unsaved
+    // edits: otherwise the save response would overwrite newly typed characters.
     useEffect(() => {
         if (!dirty) setDraft(toSaveRequest(config));
     }, [config, dirty]);
 
+    // Update the ref synchronously: handleTest and autosave must see the
+    // latest draft, not the state from before the current render.
     const patch = (partial: Partial<SaveConfigRequest>) => {
-        setDraft((prev) => ({ ...prev, ...partial }));
+        const next = { ...draftRef.current, ...partial };
+        draftRef.current = next;
+        setDraft(next);
         setDirty(true);
     };
 
-    /** Схема LDAP: недописанный адрес не отправляем - это даёт ложные тосты. */
+    /** LDAP scheme check: an incomplete address is not saved - it would trigger false toasts. */
     const hasCompleteLdapUrl = (value: string) => {
         const url = value.trim();
         return url === '' || /^ldaps?:\/\//i.test(url);
@@ -160,9 +163,9 @@ export function SettingsTab({ preAuth = false, onBackToLogin }: SettingsTabProps
         }
         if (!hasCompleteLdapUrl(draft.ldapUrl)) return;
         const timer = window.setTimeout(async () => {
-            const saved = await saveConfig(draft, { silent: true });
+            const saved = await saveConfig(draftRef.current, { silent: true });
             if (!saved) return;
-            // Пока шёл save, пользователь мог продолжить печатать.
+            // While the save was running, the user may have kept typing.
             if (JSON.stringify(draftRef.current) === JSON.stringify(toSaveRequest(saved))) {
                 setDirty(false);
             }
@@ -171,23 +174,22 @@ export function SettingsTab({ preAuth = false, onBackToLogin }: SettingsTabProps
     }, [draft, dirty, config, saveConfig]);
 
     /**
-     * Тестовый режим применяется немедленно: конфигурация сохраняется,
-     * сессии обоих транспортов (реальная и демо) сбрасываются - вход
-     * выполняется заново уже под актуальный источник данных.
-     * Сохранение не удалось - откатываем переключатель.
+     * Test mode applies immediately: the config is saved and sessions of
+     * both transports (real and demo) are dropped - login is performed
+     * again against the current data source. On save failure, revert the toggle.
      */
     const handleTestMode = async (value: boolean) => {
         if (testModeBusy || value === config.testMode) return;
         setTestModeBusy(true);
         patch({ testMode: value });
-        const saved = await saveConfig({ ...draft, testMode: value }, { silent: true });
+        const saved = await saveConfig(draftRef.current, { silent: true });
         setTestModeBusy(false);
         if (!saved) {
             patch({ testMode: config.testMode });
             return;
         }
-        // Даём ручке переключателя доиграть, иначе экран входа появляется
-        // в тот же кадр и движение выглядит резким.
+        // Let the toggle knob finish its animation, otherwise the login screen
+        // appears in the same frame and the motion looks abrupt.
         await new Promise((resolve) => window.setTimeout(resolve, SWITCH_ANIMATION_MS));
         await dropAllSessions();
         requireReauth();
@@ -198,7 +200,7 @@ export function SettingsTab({ preAuth = false, onBackToLogin }: SettingsTabProps
         setTestResult(null);
         setTestError(null);
         try {
-            // Проверка должна идти по текущим полям, а не по прошлому config.json.
+            // The test must run against the current fields, not the stale config.json.
             const saved = await saveConfig(draftRef.current, { silent: true });
             if (!saved) {
                 setTestError(t('settings.saveError'));
@@ -209,8 +211,8 @@ export function SettingsTab({ preAuth = false, onBackToLogin }: SettingsTabProps
             }
             const result = await tauriInvoke<ConnectionTest>('test_ldap_connection');
             setTestResult(result);
-            // rootDSE знает корень домена: если Base DN пуст, заполняем его сразу,
-            // без отдельной непонятной кнопки-подсказки.
+            // rootDSE knows the domain root: if Base DN is empty, fill it in
+            // immediately instead of a separate confusing hint button.
             if (!draftRef.current.baseDn.trim() && result.defaultNamingContext) {
                 patch({ baseDn: result.defaultNamingContext });
             }

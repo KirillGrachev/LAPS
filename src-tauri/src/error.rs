@@ -1,14 +1,14 @@
-//! Единая модель ошибок приложения.
+//! Unified application error model.
 //!
-//! Ошибки пересекают IPC-границу в виде структуры `{ code, message }`:
-//! * `code` - стабильный машиночитаемый идентификатор. Фронтенд использует его
-//!   как ключ локализации (`errors.<CODE>`) и не парсит человекочитаемый текст.
-//! * `message` - текст для пользователя (по-русски, продукт RU-first) с
-//!   техническими подробностями, которые не жалко показать в тосте.
+//! Errors cross the IPC boundary as a `{ code, message }` struct:
+//! * `code` - stable machine-readable identifier. The frontend uses it
+//!   as a localization key (`errors.<CODE>`) and never parses human-readable text.
+//! * `message` - user-facing text (Russian, the product is RU-first) with
+//!   technical details that are safe to show in a toast.
 //!
-//! Модель повторяет контракт `kmaruda-phonebook`, расширенный доменными
-//! ошибками LAPS (компьютер не найден, нет данных LAPS, только шифрованный
-//! пароль, отказано в записи срока истечения).
+//! The model mirrors the `kmaruda-phonebook` contract extended with LAPS
+//! domain errors (computer not found, no LAPS data, encrypted password only,
+//! expiration write denied).
 
 use serde::Serialize;
 use thiserror::Error;
@@ -33,31 +33,31 @@ pub enum AppError {
     #[error("Ошибка защищённого соединения (TLS): {0}")]
     LdapTls(String),
 
-    /// Попытка работать с LAPS/учётными данными по незашифрованному LDAP.
+    /// Attempt to work with LAPS/credentials over unencrypted LDAP.
     #[error("{0}")]
     LdapInsecure(String),
 
     #[error("Ошибка протокола LDAP: {0}")]
     LdapProtocol(String),
 
-    /// Объект компьютера не найден в каталоге.
+    /// Computer object not found in the directory.
     #[error("Компьютер не найден в Active Directory: {0}")]
     ComputerNotFound(String),
 
-    /// Фильтру соответствует несколько объектов - требуется уточнение.
+    /// Multiple objects match the filter - disambiguation required.
     #[error("Найдено несколько компьютеров, уточните имя: {0}")]
     ComputerAmbiguous(String),
 
-    /// Компьютер найден, но LAPS-атрибуты пусты или не видны текущей учётной
-    /// записи (AD молча скрывает атрибуты, на которые нет прав чтения).
+    /// Computer found, but LAPS attributes are empty or hidden from the current
+    /// account (AD silently hides attributes without read permission).
     #[error("{0}")]
     NoLapsData(String),
 
-    /// Недостаточно прав на операцию (чтение/запись атрибутов LAPS).
+    /// Insufficient rights for the operation (reading/writing LAPS attributes).
     #[error("{0}")]
     PermissionDenied(String),
 
-    /// Операция требует входа: сессия не установлена или истекла.
+    /// Operation requires sign-in: session not established or expired.
     #[error("Требуется вход: выполните аутентификацию, чтобы продолжить")]
     NotAuthenticated,
 
@@ -72,7 +72,7 @@ pub enum AppError {
 }
 
 impl AppError {
-    /// Стабильный код ошибки для фронтенда (i18n-ключ `errors.<CODE>`).
+    /// Stable error code for the frontend (i18n key `errors.<CODE>`).
     pub fn code(&self) -> &'static str {
         match self {
             Self::Config(_) => "CONFIG_ERROR",

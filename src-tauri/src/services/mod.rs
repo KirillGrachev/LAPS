@@ -1,13 +1,14 @@
-//! Сервисы приложения: конфигурация, нативный LDAP-клиент, доменная
-//! логика LAPS, журнал аудита, предпроверка WebView2 Runtime.
+//! Application services: authentication, configuration, native LDAP client,
+//! LAPS domain logic, audit log, WebView2 Runtime pre-check.
 
 pub mod audit;
+pub mod auth;
 pub mod config;
 pub mod laps;
 pub mod ldap;
 pub mod secure;
 
-/// Предпроверка WebView2 Runtime (только Windows): нативный диалог вместо
-/// «окна-зомби», когда интерфейс создать нечем.
+/// WebView2 Runtime pre-check (Windows only): a native dialog instead of a
+/// zombie window when the UI cannot be rendered at all.
 #[cfg(target_os = "windows")]
 pub mod webview_prereq;

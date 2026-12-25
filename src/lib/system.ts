@@ -1,17 +1,17 @@
 /**
- * Нормализует системные операции так, чтобы они бесшовно работали как в
- * Tauri (десктоп), так и в браузере (веб-режим разработки).
+ * Normalizes system operations so they work seamlessly both in Tauri
+ * (desktop) and in the browser (web dev mode).
  *
- * Привилегированные действия (открытие ссылок, папки журнала) идут через
- * Rust-команды бэкенда: у фронтенда нет прямых разрешений плагинов -
- * capability главного окна ограничен управлением окном.
+ * Privileged actions (opening links, the audit folder) go through backend
+ * Rust commands: the frontend has no direct plugin permissions - the main
+ * window's capability is limited to window management.
  */
 import { tauriInvoke } from './ipc';
 
 export const system = {
     isTauri: () => typeof window !== 'undefined' && Boolean(window.__TAURI_INTERNALS__ || window.__TAURI__),
 
-    /** Показать главное окно (вызывается фронтендом после гидрации). */
+    /** Show the main window (called by the frontend after hydration). */
     showMainWindow: async () => {
         if (!system.isTauri()) return;
         try {
@@ -63,7 +63,7 @@ export const system = {
         }
     },
 
-    /** Открытие внешней ссылки - через бэкенд (валидация схемы, без shell-инъекций). */
+    /** Open an external URL via the backend (scheme validation, no shell injection). */
     openExternalUrl: async (url: string) => {
         if (system.isTauri()) {
             await tauriInvoke('open_external', { url });
@@ -72,14 +72,14 @@ export const system = {
         }
     },
 
-    /** Показать файл журнала аудита в системном проводнике. */
+    /** Show the audit log file in the system file explorer. */
     openAuditFolder: async () => {
         if (system.isTauri()) {
             await tauriInvoke('open_audit_folder');
         }
     },
 
-    /** Собирает папку с логами и конфигом для поддержки. */
+    /** Collects a folder with logs and config for support. */
     collectDiagnostics: async () => {
         if (system.isTauri()) {
             return tauriInvoke<string>('collect_diagnostics');

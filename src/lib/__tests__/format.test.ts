@@ -2,10 +2,10 @@ import { describe, expect, it } from 'vitest';
 import { expirationStatus, formatDateTime, formatLogTime } from '../format';
 
 /**
- * Даты без смещения `parseISO` трактует как локальные - тесты не зависят
- * от часового пояса машины (в CI обычно UTC, у разработчика может быть
- * любой). Смещение в реальных данных приходит с бэкенда и проверяется
- * отдельным тестом ниже.
+ * Dates without offset are treated as local by `parseISO` — tests do not
+ * depend on the machine's timezone (CI is usually UTC, a developer may be
+ * in any zone). Offsets in real data come from the backend and are
+ * verified by a separate test below.
  */
 const NOW = new Date('2026-10-05T12:00:00');
 

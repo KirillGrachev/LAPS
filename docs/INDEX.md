@@ -17,4 +17,3 @@
 | [CONTRIBUTING](CONTRIBUTING.md) | You want to open a pull request |
 | [CODE_OF_CONDUCT](CODE_OF_CONDUCT.md) | You participate in the project |
 | [SUPPORT](SUPPORT.md) | You need help or want to ask a question |
-| [legacy](legacy/README.md) | You need the frozen 1.x PowerShell design for context |

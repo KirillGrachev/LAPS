@@ -18,14 +18,12 @@ interface LoginScreenProps {
 }
 
 /**
- * Экран входа: минимализм старой школы - логин, пароль, «Войти».
- *
- * Безопасность: аутентификация при каждом запуске (настоящий LDAP-bind),
- * поля без подсказок и автозаполнения, учётные данные не сохраняются.
- * SSO под сессией Windows - опциональная маленькая ссылка ниже формы
- * (только в Windows-сборке).
- * В тестовом режиме вход демонстрационный - выводится подсказка, чтобы
- * не принимать демо-сессию за настоящую.
+ * Login screen: authentication runs on every launch (real LDAP-bind);
+ * fields have no hints or autocomplete, credentials are never persisted.
+ * SSO under the Windows session is an optional small link below the form
+ * (Windows builds only).
+ * In test mode the login is demo-only, so a hint warns against mistaking
+ * the demo session for a real one.
  */
 export function LoginScreen({ onOpenSettings }: LoginScreenProps) {
     const { t } = useTranslation();
@@ -126,8 +124,9 @@ export function LoginScreen({ onOpenSettings }: LoginScreenProps) {
                             />
                             <button
                                 type="button"
-                                tabIndex={-1}
                                 onClick={() => setShowPassword((v) => !v)}
+                                aria-label={showPassword ? t('app.hide') : t('app.show')}
+                                aria-pressed={showPassword}
                                 className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1.5 text-muted-foreground hover:text-foreground transition-colors"
                                 title={showPassword ? t('app.hide') : t('app.show')}
                             >
@@ -140,7 +139,7 @@ export function LoginScreen({ onOpenSettings }: LoginScreenProps) {
                                     initial={{ height: 0, opacity: 0 }}
                                     animate={{ height: 'auto', opacity: 1 }}
                                     exit={{ height: 0, opacity: 0 }}
-                                    transition={{ duration: 0.18, ease: 'easeOut' }}
+                                    transition={{ duration: 0.2, ease: 'easeOut' }}
                                     className="overflow-hidden"
                                 >
                                     <span className="inline-flex items-center justify-center gap-1.5 text-ui-xs font-bold text-amber-500">

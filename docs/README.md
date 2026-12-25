@@ -73,7 +73,7 @@ by generating PowerShell scripts, which tripped SIEM rules, needed the
 | Application | Windows 10/11 or Windows Server 2019+ with WebView2 Runtime |
 | Directory | Domain-joined machine, LDAPS (636) or StartTLS reachable |
 | Encrypted LAPS | Windows LAPS component, KDS decryption right, route to a domain controller |
-| Build | Node.js 20+, Rust 1.92+ (MSVC), Visual Studio Build Tools with C++ |
+| Build | Node.js 22+, Rust 1.92+ (MSVC), Visual Studio Build Tools with C++ |
 
 The Windows LAPS component ships with Windows 11 23H2+, and with Windows 10
 21H2/22H2, Windows Server 2019 and Windows Server 2022 after the

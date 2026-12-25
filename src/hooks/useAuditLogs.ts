@@ -1,6 +1,3 @@
-/**
- * Журнал аудита: постраничная загрузка с бэкенда (`list_audit`).
- */
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { AuditEvent, AuditPage } from '../types';
 import { tauriInvoke, toIpcError } from '../lib/ipc';
@@ -28,7 +25,7 @@ export function useAuditLogs() {
             if (currentRequest !== requestId.current) return;
             setTotal(result.total);
 
-            // Если после обновления журнала страница опустела, возвращаемся на первую.
+            // If the page went empty after an update, fall back to the first page.
             if (result.entries.length === 0 && pageIndex > 0) {
                 setPage(0);
                 return;

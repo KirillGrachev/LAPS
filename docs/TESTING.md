@@ -34,6 +34,16 @@ primitives and the mock IPC contract. Playwright runs the real React app in
 Microsoft Edge against `mockIpc.ts`; it does not start Tauri, touch a domain or
 require WebView2. CI executes E2E on Windows.
 
+## Data-dir isolation
+
+Debug builds only. `KMARUDA_LAPS_TEST_DATA_DIR` points the application at a
+scratch data directory instead of `%APPDATA%\KMAruda LAPS`: when the variable
+holds an absolute path, all data (audit log, `app.log`, `window.json`, saved
+config) is written under it and the directory is created if missing. In
+release builds the variable is ignored entirely; an empty or relative value is
+rejected with a configuration error. Use it to exercise the app against
+throwaway data without touching the installed profile.
+
 ## Manual domain checklist
 
 Live AD is not part of CI. Before a release, run this in a test domain with a

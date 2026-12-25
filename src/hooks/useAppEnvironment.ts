@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import type { AppEnvironment } from '../types';
 import { tauriInvoke } from '../lib/ipc';
 
-/** Кэш на модуль: окружение не меняется в течение сеанса. */
+/** Module-level cache: environment never changes during a session. */
 let cached: AppEnvironment | null = null;
 let inflight: Promise<AppEnvironment> | null = null;
 
@@ -23,7 +23,7 @@ function fetchEnvironment(): Promise<AppEnvironment> {
     return inflight;
 }
 
-/** Сведения об окружении: версия, платформа, текущая сессия Windows. */
+/** Environment details: version, platform, current Windows session. */
 export function useAppEnvironment(): AppEnvironment | null {
     const [env, setEnv] = useState<AppEnvironment | null>(cached);
 
@@ -38,7 +38,7 @@ export function useAppEnvironment(): AppEnvironment | null {
                 if (!cancelled) setEnv(value);
             })
             .catch(() => {
-                /* браузерный режим: моки уже вернули значения */
+                /* browser mode: mocks already provided values */
             });
         return () => {
             cancelled = true;

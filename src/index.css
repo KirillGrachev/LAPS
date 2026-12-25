@@ -1,10 +1,10 @@
 @import 'tailwindcss';
 
 /*
- * Фирменная типографика KMAruda — Montserrat (так же, как в PhoneBook).
- * Шрифты лежат локально в public/fonts: приложение не ходит в сеть за
- * шрифтом (CSP font-src 'self'), а Windows-сборка одинаково выглядит на
- * машинах без установленного Montserrat. Лицензия — OFL.txt рядом.
+ * KMAruda brand typography — Montserrat (same as PhoneBook).
+ * Fonts live locally in public/fonts: the app never fetches fonts from
+ * the network (CSP font-src 'self'), and the Windows build looks the same
+ * on machines without Montserrat installed. License is in OFL.txt nearby.
  */
 @font-face {
     font-family: 'Montserrat';
@@ -41,7 +41,7 @@
 @custom-variant dark (&:is(.dark *));
 
 @theme {
-    /* Утилита font-sans и preflight Tailwind используют фирменный Montserrat. */
+    /* font-sans utility and Tailwind preflight use the brand Montserrat. */
     --font-sans: 'Montserrat', 'Segoe UI', system-ui, -apple-system, 'Helvetica Neue', Arial, sans-serif;
     --color-background: var(--background);
     --color-foreground: var(--foreground);
@@ -59,8 +59,8 @@
 }
 
 /*
- * Единая типографическая шкала. Все текстовые размеры в приложении
- * должны использовать эти классы, а не произвольные text-[0.xx rem].
+ * Unified typographic scale. All text sizes in the app must use these
+ * classes instead of arbitrary text-[0.xx rem].
  */
 @layer components {
     .app-icon {
@@ -134,8 +134,8 @@ body {
 }
 
 /*
- * Базовый масштаб интерфейса. Все размеры текста заданы в rem,
- * поэтому 20px поднимает их согласованно, не разъезжаясь по компонентам.
+ * Base UI scale. All text sizes are defined in rem, so 20px raises them
+ * consistently without drifting across components.
  */
 html {
     font-size: 20px;
@@ -175,9 +175,14 @@ select {
     --input: #e2e8f0;
     --ring: rgba(148, 163, 184, 0.4);
     --destructive: #ef4444;
+    /* Single source of truth for raw CSS transition timing. */
+    --motion-fast: 150ms;
+    --motion-base: 200ms;
+    --motion-slow: 300ms;
+    --motion-ease: ease-out;
 }
 
-/* Плавная смена темы — только на момент переключения. */
+/* Smooth theme change — only during switching. */
 .theme-transitioning * {
     transition-property: background-color, border-color, color, fill, stroke, box-shadow !important;
     transition-duration: 500ms !important;
@@ -201,8 +206,8 @@ select {
     --destructive: #f87171;
 }
 
-/* Приложение, а не веб: гасим браузерные поведения WebView.
-   Оверскролл-резиновость, двойной тап-зум, контекстные подсказки touch. */
+/* An app, not the web: disable browser behaviors in WebView.
+   Overscroll rubber-banding, double-tap zoom, touch context hints. */
 html,
 body {
     overscroll-behavior: none;
@@ -243,7 +248,9 @@ body {
     width: 28px !important;
     height: 28px !important;
     border-radius: 10px !important;
-    transition: all 0.2s ease !important;
+    transition-property: opacity, background-color, color, transform !important;
+    transition-duration: var(--motion-base) !important;
+    transition-timing-function: var(--motion-ease) !important;
     cursor: pointer !important;
     z-index: 100 !important;
     box-shadow: none !important;
@@ -274,10 +281,10 @@ body {
     scrollbar-width: none;
 }
 
-/* Минималистичный чекбокс без обводки: слой — только заливкой */
+/* Minimalist checkbox without outline: styled via fill only */
 /*
- * Поля времени в календаре: WebView2/Chromium иногда подсвечивает
- * number-input белым на focus. Держим фон неизменным.
+ * Time fields in the calendar: WebView2/Chromium sometimes highlights
+ * number-input white on focus. Keep the background unchanged.
  */
 .time-input,
 .time-input:hover,
@@ -302,7 +309,7 @@ input[type='checkbox'].minimal {
     border-radius: 5px;
     background: var(--input);
     cursor: pointer;
-    transition: background-color 0.15s ease;
+    transition: background-color var(--motion-fast) var(--motion-ease);
     position: relative;
     flex-shrink: 0;
     outline: none;
@@ -318,7 +325,7 @@ input[type='checkbox'].minimal:checked::after {
         url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='white' stroke-width='3.5' stroke-linecap='round' stroke-linejoin='round'><path d='M5 13l4 4L19 7'/></svg>");
 }
 
-/* Скрываем нативную кнопку показа пароля в Edge/WebView2 */
+/* Hide the native password reveal button in Edge/WebView2 */
 input[type='password']::-ms-reveal,
 input[type='password']::-ms-clear,
 input::-ms-reveal,
@@ -326,7 +333,7 @@ input::-ms-clear {
     display: none;
 }
 
-/* Скроллбары в теме: WebView2 рисует белый ползунок, если не задан color-scheme. */
+/* Theme-aware scrollbars: WebView2 draws a white thumb unless color-scheme is set. */
 html {
     color-scheme: light;
 }
@@ -371,4 +378,21 @@ html.dark {
     background: rgba(148, 163, 184, 0.6);
     border: 2px solid transparent;
     background-clip: content-box;
+}
+
+/* OS "reduce motion" preference: state changes stay instant, movement is dropped.
+   The theme crossfade rule needs an explicit override: its selector is more specific than *. */
+@media (prefers-reduced-motion: reduce) {
+    *,
+    *::before,
+    *::after {
+        animation-duration: 0.01ms !important;
+        animation-iteration-count: 1 !important;
+        transition-duration: 0.01ms !important;
+        transition-delay: 0ms !important;
+        scroll-behavior: auto !important;
+    }
+    .theme-transitioning * {
+        transition-duration: 0.01ms !important;
+    }
 }

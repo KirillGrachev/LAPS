@@ -1,4 +1,4 @@
-import React, { ErrorInfo, ReactNode } from 'react';
+import React, { ReactNode } from 'react';
 import { AlertTriangle } from './ui/icons';
 import { t } from '../i18n/index.tsx';
 
@@ -8,21 +8,17 @@ interface Props {
 
 interface State {
     hasError: boolean;
-    error: Error | null;
 }
 
 export class ErrorBoundary extends React.Component<Props, State> {
     public state: State = {
         hasError: false,
-        error: null,
     };
 
-    public static getDerivedStateFromError(error: Error): State {
-        return { hasError: true, error };
-    }
-
-    public componentDidCatch(error: Error, errorInfo: ErrorInfo) {
-        console.error('Uncaught error:', error, errorInfo);
+    // Raw error message and stack are deliberately not stored: they may
+    // contain sensitive data (LDAP parameters, names, response fragments).
+    public static getDerivedStateFromError(): State {
+        return { hasError: true };
     }
 
     public render() {
@@ -36,18 +32,9 @@ export class ErrorBoundary extends React.Component<Props, State> {
                     <p className="text-muted-foreground mb-6 text-center max-w-md font-medium">
                         {t('errors.description')}
                     </p>
-                    {this.state.error && (
-                        <pre className="bg-surface/50 p-4 rounded-xl text-ui-xs font-mono w-full max-w-2xl overflow-auto border border-border/50 shadow-inner mb-6 max-h-[200px] text-red-400">
-                            {this.state.error.message}
-                            {'\n\n'}
-                            {this.state.error.stack}
-                        </pre>
-                    )}
                     <button
                         onClick={() => {
-                            const url = new URL(window.location.href);
-                            url.searchParams.set('retry', Date.now().toString());
-                            window.location.href = url.toString();
+                            window.location.reload();
                         }}
                         className="inline-flex h-[46px] min-w-[240px] items-center justify-center rounded-[10px] bg-primary px-6 text-[15px] font-semibold uppercase tracking-tight text-primary-foreground shadow-lg transition-colors hover:bg-primary-hover"
                     >

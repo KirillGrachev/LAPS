@@ -1,16 +1,115 @@
-//! Модель конфигурации: подключение к AD, интерфейс, аудит.
+//! Configuration model: AD connection, UI, audit.
 //!
-//! Секретов в модели нет: пароль входа хранится только в памяти сессии
-//! (`Zeroizing<String>`), а конфигурация - обычный JSON без учётных данных.
+//! No secrets in the model: the login password is kept only in session memory
+//! (`Zeroizing<String>`), and the config is plain JSON without credentials.
 
+use serde::de::Visitor;
 use serde::{Deserialize, Serialize};
 
-pub(super) fn default_theme() -> String {
-    "system".to_string()
+/// UI theme.
+///
+/// Serialization produces `light` / `dark` / `system` strings (`camelCase`);
+/// deserialization normalizes the string (trim + lowercase, unknown -> `System`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Theme {
+    Light,
+    Dark,
+    System,
 }
 
-pub(super) fn default_language() -> String {
-    "ru".to_string()
+/// UI language.
+///
+/// Serialization produces `ru` / `en` strings (`camelCase`); deserialization
+/// normalizes the string (trim + lowercase, unknown -> `Ru`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Language {
+    Ru,
+    En,
+}
+
+impl<'de> Deserialize<'de> for Theme {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        struct ThemeVisitor;
+
+        impl<'de> Visitor<'de> for ThemeVisitor {
+            type Value = Theme;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result {
+                formatter.write_str("строку темы интерфейса")
+            }
+
+            fn visit_str<E>(self, value: &str) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                let normalized = value.trim().to_ascii_lowercase();
+                match normalized.as_str() {
+                    "light" => Ok(Theme::Light),
+                    "dark" => Ok(Theme::Dark),
+                    _ => Ok(Theme::System),
+                }
+            }
+
+            fn visit_string<E>(self, value: String) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                self.visit_str(&value)
+            }
+        }
+
+        deserializer.deserialize_string(ThemeVisitor)
+    }
+}
+
+impl<'de> Deserialize<'de> for Language {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        struct LanguageVisitor;
+
+        impl<'de> Visitor<'de> for LanguageVisitor {
+            type Value = Language;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result {
+                formatter.write_str("строку языка интерфейса")
+            }
+
+            fn visit_str<E>(self, value: &str) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                let normalized = value.trim().to_ascii_lowercase();
+                match normalized.as_str() {
+                    "en" => Ok(Language::En),
+                    _ => Ok(Language::Ru),
+                }
+            }
+
+            fn visit_string<E>(self, value: String) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                self.visit_str(&value)
+            }
+        }
+
+        deserializer.deserialize_string(LanguageVisitor)
+    }
+}
+
+pub(super) fn default_theme() -> Theme {
+    Theme::System
+}
+
+pub(super) fn default_language() -> Language {
+    Language::Ru
 }
 
 const fn default_true() -> bool {
@@ -21,57 +120,51 @@ const fn default_clipboard_clear() -> u32 {
     30
 }
 
-/// Текущая версия схемы config.json.
+/// Current schema version of config.json.
 pub const CONFIG_SCHEMA_VERSION: u32 = 1;
 
 const fn default_schema_version() -> u32 {
     CONFIG_SCHEMA_VERSION
 }
 
-/// Конфигурация приложения (одна организация / один домен).
+/// App configuration (one organization / one domain).
 ///
-/// Эта структура одновременно описывает контракт фронтенда. Учётных
-/// данных в ней нет by design.
+/// This struct doubles as the frontend contract. It holds no credentials by design.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppConfig {
-    /// Версия схемы конфигурации для будущих миграций.
+    /// Config schema version, for future migrations.
     #[serde(default = "default_schema_version")]
     pub schema_version: u32,
-    /// Тема интерфейса: `light` | `dark` | `system`.
     #[serde(default = "default_theme")]
-    pub theme: String,
-    /// Язык интерфейса: `ru` | `en`.
+    pub theme: Theme,
     #[serde(default = "default_language")]
-    pub language: String,
+    pub language: Language,
 
-    /// Адрес контроллера домена: `ldap://dc1.company.ru` или `ldaps://...`.
-    /// Пустая строка - автообнаружение через rootDSE невозможно, потребуется
-    /// заполнить (приложение не выполняет DC Locator, как PS-модуль AD).
+    /// Domain controller address: `ldap://dc1.company.ru` or `ldaps://...`.
+    /// An empty string cannot be auto-discovered via rootDSE and must be filled
+    /// in (the app does not run DC Locator, unlike the PS AD module).
     #[serde(default)]
     pub ldap_url: String,
-    /// Корень поиска: `DC=company,DC=ru`. Пустой - берётся
-    /// `defaultNamingContext` из rootDSE.
+    /// Search root: `DC=company,DC=ru`. Empty - taken from `defaultNamingContext`
+    /// in rootDSE.
     #[serde(default)]
     pub base_dn: String,
-    /// StartTLS поверх `ldap://` (порт 389 + STARTTLS).
     #[serde(default)]
     pub use_start_tls: bool,
-    /// Не проверять сертификат сервера (внутренние CA с самоподписанными
-    /// сертификатами). Понижает безопасность - в UI помечается как опасная.
+    /// Do not verify the server certificate (internal CAs with self-signed
+    /// certificates). Lowers security - marked as dangerous in the UI.
     #[serde(default)]
     pub allow_invalid_tls: bool,
-    /// Локальный журнал аудита операций с паролями LAPS.
     #[serde(default = "default_true")]
     pub audit_enabled: bool,
-    /// Автоочистка буфера обмена через N секунд после копирования пароля
-    /// (0 - не очищать).
+    /// Auto-clear the clipboard N seconds after copying a password
+    /// (0 - never clear).
     #[serde(default = "default_clipboard_clear")]
     pub clipboard_clear_seconds: u32,
-    /// Тестовый режим: доменные команды (вход, поиск, ротация, журнал)
-    /// обслуживаются демо-данными на стороне фронтенда, реальные запросы
-    /// к Active Directory не выполняются. Конфигурация и системные команды
-    /// продолжают работать как обычно.
+    /// Test mode: domain commands (login, search, rotation, log) are served with
+    /// demo data on the frontend, and no real Active Directory queries are made.
+    /// Config and system commands keep working as usual.
     #[serde(default)]
     pub test_mode: bool,
 }
@@ -93,15 +186,15 @@ impl Default for AppConfig {
     }
 }
 
-/// Входные данные сохранения конфигурации (без пароля - он передаётся
-/// отдельной командой `set_ldap_password`).
+/// Config save input. Holds no credentials: the password is provided at
+/// login and lives only in the session memory.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SaveConfigRequest {
     #[serde(default = "default_theme")]
-    pub theme: String,
+    pub theme: Theme,
     #[serde(default = "default_language")]
-    pub language: String,
+    pub language: Language,
     #[serde(default)]
     pub ldap_url: String,
     #[serde(default)]
@@ -118,17 +211,17 @@ pub struct SaveConfigRequest {
     pub test_mode: bool,
 }
 
-/// Результат диагностической команды «Проверить подключение».
+/// Result of the "Test connection" diagnostic command.
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ConnectionTest {
-    /// Время bind, мс.
+    /// Bind time, ms.
     pub bind_ms: u64,
-    /// `dnsHostName` из rootDSE.
+    /// `dnsHostName` from rootDSE.
     pub server_dns_name: Option<String>,
-    /// `defaultNamingContext` из rootDSE - подсказка для Base DN.
+    /// `defaultNamingContext` from rootDSE - hint for Base DN.
     pub default_naming_context: Option<String>,
-    /// Режим аутентификации, использованный при проверке:
+    /// Auth mode used during the check:
     /// `integrated` | `account` | `anonymous`.
     pub auth_mode: String,
 }

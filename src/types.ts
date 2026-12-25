@@ -1,89 +1,86 @@
 /**
- * Контракты IPC между фронтендом и Rust-бэкендом.
+ * IPC contracts between the frontend and the Rust backend.
  *
- * Имена полей - camelCase (Rust-структуры сериализуются с
- * `#[serde(rename_all = "camelCase")]`). Держим синхронно с
- * `src-tauri/src/services/**` - любое изменение контракта на бэкенде
- * обязано отражаться здесь.
+ * Field names are camelCase (Rust structs serialize with
+ * `#[serde(rename_all = "camelCase")]`). Keep in sync with
+ * `src-tauri/src/services/**` - any contract change on the backend
+ * must be reflected here.
  */
 
-/** Тема интерфейса. */
 export type Theme = 'light' | 'dark' | 'system';
 
-/** Язык интерфейса. */
 export type Language = 'ru' | 'en';
 
-/** Конфигурация приложения (ответ `load_config` / `save_config`). */
+/** App configuration (response of `load_config` / `save_config`). */
 export interface AppConfig {
-    /** Версия схемы config.json. */
+    /** config.json schema version. */
     schemaVersion: number;
     theme: Theme;
     language: Language;
-    /** Адрес контроллера домена: `ldap://dc1.company.ru` / `ldaps://...`. */
+    /** Domain controller address: `ldap://dc1.company.ru` / `ldaps://...`. */
     ldapUrl: string;
-    /** Корень поиска; пусто - берётся `defaultNamingContext` из rootDSE. */
+    /** Search root; empty means `defaultNamingContext` from rootDSE is used. */
     baseDn: string;
     useStartTls: boolean;
-    /** Не проверять сертификат TLS (внутренние CA). */
+    /** Skip TLS certificate validation (internal CAs). */
     allowInvalidTls: boolean;
     auditEnabled: boolean;
-    /** Автоочистка буфера обмена после копирования пароля, сек (0 - выключена). */
+    /** Clipboard auto-clear after password copy, in seconds (0 - disabled). */
     clipboardClearSeconds: number;
-    /** Тестовый режим: демо-данные вместо запросов к Active Directory. */
+    /** Test mode: demo data instead of Active Directory queries. */
     testMode: boolean;
 }
 
-/** Данные для `save_config`: тот же конфиг без серверных вычисляемых полей. */
+/** Payload for `save_config`: same config without server-computed fields. */
 export type SaveConfigRequest = Omit<AppConfig, 'schemaVersion'>;
 
-/** Вариант хранения пароля LAPS (сериализация `LapsFlavor`). */
+/** LAPS password storage flavor (serializes `LapsFlavor`). */
 export type LapsFlavor = 'legacy' | 'windowsPlain' | 'windowsEncrypted' | 'none';
 
-/** Карточка LAPS компьютера (ответ `search_computer` / `rotate_password`). */
+/** LAPS computer record (response of `search_computer` / `rotate_password`). */
 export interface LapsInfo {
     dn: string;
     computerName: string;
     dnsHostName: string | null;
     operatingSystem: string | null;
     flavor: LapsFlavor;
-    /** Имя управляемой локальной учётки (из JSON Windows LAPS). */
+    /** Managed local account name (from the Windows LAPS JSON). */
     accountName: string | null;
-    /** Пароль; `null` для шифрованного хранения (`windowsEncrypted`). */
+    /** Password; `null` for encrypted storage (`windowsEncrypted`). */
     password: string | null;
-    /** Момент последнего обновления пароля, RFC 3339 (локальное время). */
+    /** Last password update time, RFC 3339 (local time). */
     updatedAt: string | null;
-    /** Срок истечения пароля, RFC 3339 (локальное время); `null` - сброшен/не задан. */
+    /** Password expiration time, RFC 3339 (local time); `null` means reset/not set. */
     expiresAt: string | null;
-    /** Пароль получен расшифровкой msLAPS-EncryptedPassword (KDS/DPAPI-NG). */
+    /** Password obtained by decrypting msLAPS-EncryptedPassword (KDS/DPAPI-NG). */
     decrypted: boolean;
-    /** Метод дешифровки: `dpapi-ng` (нативный Windows LAPS / DPAPI-NG). */
+    /** Decryption method: `dpapi-ng` (native Windows LAPS / DPAPI-NG). */
     decryptMethod?: string | null;
-    /** Техническая причина, по которой шифрованный пароль не расшифрован. */
+    /** Technical reason why the encrypted password could not be decrypted. */
     decryptError?: string | null;
     legacyPresent: boolean;
     windowsPlainPresent: boolean;
     encryptedPresent: boolean;
-    /** Доступна ли операция сброса/продления срока. */
+    /** Whether password reset/expiration extension is available. */
     rotationPossible: boolean;
 }
 
-/** Результат `test_ldap_connection`. */
+/** Result of `test_ldap_connection`. */
 export interface ConnectionTest {
     bindMs: number;
     serverDnsName: string | null;
     defaultNamingContext: string | null;
-    /** Режим проверки: `integrated` | `account` | `anonymous`. */
+    /** Test mode: `integrated` | `account` | `anonymous`. */
     authMode: 'integrated' | 'account' | 'anonymous';
 }
 
-/** Сессия входа (ответ `session_status` / `login`). Секретов не содержит. */
+/** Login session (response of `session_status` / `login`). Contains no secrets. */
 export interface SessionInfo {
-    /** `DOMAIN\user@MACHINE` (SSO) или учётная запись явного входа. */
+    /** `DOMAIN\user@MACHINE` (SSO) or the explicit login account. */
     actor: string;
     integrated: boolean;
 }
 
-/** Тип журналируемого действия (сериализация `AuditAction`). */
 export type AuditAction =
     | 'search'
     | 'search_failed'
@@ -95,38 +92,37 @@ export type AuditAction =
     | 'logout'
     | 'connection_test';
 
-/** Запись журнала аудита. */
 export interface AuditEvent {
-    /** RFC 3339 с локальным смещением. */
+    /** RFC 3339 with local offset. */
     ts: string;
-    /** Субъект: `DOMAIN\user@MACHINE` или DN сервисной учётки. */
+    /** Subject: `DOMAIN\user@MACHINE` or the service account DN. */
     actor: string;
     action: AuditAction;
     target: string;
     flavor?: string;
-    /** `OK` или стабильный код ошибки. */
+    /** `OK` or a stable error code. */
     code: string;
     details?: string;
 }
 
-/** Страница журнала (ответ `list_audit`). */
+/** Audit log page (response of `list_audit`). */
 export interface AuditPage {
     entries: AuditEvent[];
     total: number;
 }
 
-/** Сведения об окружении (ответ `app_environment`). */
+/** Environment info (response of `app_environment`). */
 export interface AppEnvironment {
     version: string;
     os: string;
     arch: string;
-    /** Интегрированная аутентификация доступна (Windows-сборки). */
+    /** Integrated authentication available (Windows builds). */
     integratedAuthAvailable: boolean;
-    /** Текущая сессия Windows: `DOMAIN\user@MACHINE`. */
+    /** Current Windows session: `DOMAIN\user@MACHINE`. */
     windowsIdentity: string;
 }
 
-/** Единый формат ошибки бэкенда (`AppError` → JSON). */
+/** Unified backend error format (`AppError` → JSON). */
 export interface IpcError {
     code: string;
     message: string;

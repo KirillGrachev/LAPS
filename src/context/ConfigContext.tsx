@@ -19,9 +19,7 @@ const DEFAULT_CONFIG: AppConfig = {
 
 interface ConfigContextType {
     config: AppConfig;
-    /** Полное сохранение конфигурации (кнопка «Сохранить» в настройках). */
     saveConfig: (next: SaveConfigRequest, options?: { silent?: boolean }) => Promise<AppConfig | null>;
-    /** Перечитать конфигурацию с бэкенда. */
     refresh: () => Promise<void>;
     isLoaded: boolean;
 }
@@ -31,21 +29,28 @@ const ConfigContext = createContext<ConfigContextType | undefined>(undefined);
 export function ConfigProvider({ children }: { children: React.ReactNode }) {
     const [config, setConfig] = useState<AppConfig>(DEFAULT_CONFIG);
     const [isLoaded, setIsLoaded] = useState(false);
-    /** Очередь сохранений: не даём более старым ответам перезаписать новые. */
-    const saveChain = useRef<Promise<unknown>>(Promise.resolve());
+    // Save queue: serialized chain so stale responses can't overwrite newer state.
+    const saveChain = useRef<Promise<AppConfig | null>>(Promise.resolve(null));
+    // Sequence counter: stale refresh responses (earlier requests) are ignored.
+    const refreshSeq = useRef(0);
 
     const refresh = useCallback(async () => {
+        const seq = ++refreshSeq.current;
         try {
             const loaded = await tauriInvoke<AppConfig>('load_config');
+            if (seq !== refreshSeq.current) return;
             const merged = { ...DEFAULT_CONFIG, ...loaded };
             setTestModeActive(merged.testMode === true);
             applyLanguage(merged.language);
             setConfig(merged);
         } catch (err) {
+            if (seq !== refreshSeq.current) return;
             console.error('Не удалось загрузить конфигурацию:', err);
             toast.error(toIpcError(err).message, { id: 'config-load-error' });
         } finally {
-            setIsLoaded(true);
+            if (seq === refreshSeq.current) {
+                setIsLoaded(true);
+            }
         }
     }, []);
 
@@ -55,7 +60,7 @@ export function ConfigProvider({ children }: { children: React.ReactNode }) {
 
     const saveConfig = useCallback(async (next: SaveConfigRequest, options?: { silent?: boolean }) => {
         const request = saveChain.current.then(() => tauriInvoke<AppConfig>('save_config', { config: next }));
-        saveChain.current = request.catch(() => undefined);
+        saveChain.current = request.catch(() => null);
         try {
             const saved = await request;
             const merged = { ...DEFAULT_CONFIG, ...saved };

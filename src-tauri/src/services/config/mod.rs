@@ -1,10 +1,12 @@
-//! Конфигурация приложения: модель, валидация и атомарное хранилище.
-//! Секретов в конфигурации нет: пароль входа живёт только в памяти сессии.
+//! App configuration: model, validation and atomic store.
+//! No secrets in the config: the login password lives only in session memory.
 
 mod model;
 mod store;
 mod validate;
 
-pub use model::{AppConfig, ConnectionTest, SaveConfigRequest};
+#[allow(unused_imports)]
+// Theme/Language are re-exported for external access but unused inside lib
+pub use model::{AppConfig, ConnectionTest, Language, SaveConfigRequest, Theme};
 pub use store::ConfigStore;
 pub use validate::ensure_connection_config;

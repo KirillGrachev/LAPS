@@ -16,7 +16,7 @@ checks a pull request must pass.
 Requirements:
 
 - Windows 10/11 or Server 2019+;
-- Node.js 20+ and npm;
+- Node.js 22+ and npm;
 - Rust stable with the MSVC toolchain, plus `rustfmt` and `clippy`;
 - Visual Studio Build Tools with the C++ workload and the Windows 10/11 SDK;
 - WebView2 Runtime.

@@ -1,4 +1,4 @@
-/** Длительность анимации ручки; ею же пользуется logout после тестового режима. */
+/** Handle animation duration; logout also uses it after the test mode. */
 export const SWITCH_ANIMATION_MS = 300;
 
 interface SwitchProps {
@@ -7,14 +7,11 @@ interface SwitchProps {
     disabled?: boolean;
     id?: string;
     ariaLabel?: string;
-    /** Янтарный акцент для тестового режима, синий - для обычных настроек. */
+    /** Amber accent for the test mode, blue for regular settings. */
     tone?: 'primary' | 'amber';
 }
 
-/**
- * Переключатель-«пилюля» в стилистике телефонного справочника КМАруда:
- * синий в активном состоянии, белый круг-ручка, без обводок.
- */
+/** Pill-style toggle in the PhoneBook design style. */
 export function Switch({ checked, onChange, disabled, id, ariaLabel, tone = 'primary' }: SwitchProps) {
     return (
         <button

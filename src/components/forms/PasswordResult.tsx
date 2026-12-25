@@ -10,34 +10,36 @@ import { ExpirationStatusLine } from './ExpirationStatusLine';
 
 export interface PasswordResultProps {
     result: LapsInfo | null;
-    /** true - пароль реально попал в буфер обмена. */
+    /** true - the password actually reached the clipboard. */
     copyPassword: () => Promise<boolean>;
 }
 
-/** Через сколько секунд показанный пароль снова маскируется. */
+/** How long the revealed password stays visible before being masked again. */
 const AUTO_HIDE_MS = 30_000;
 
-/** Длина маски фиксирована: по числу точек не должно быть видно длину пароля. */
+/** Fixed mask length: the dot count must not reveal the password length. */
 const MASK_LENGTH = 16;
 
 /**
- * Карточка результата: компьютер, пароль (маска/показ/копирование),
- * одна строка метаданных и диагностика для шифрованного хранения.
+ * Result card: computer, password (mask/show/copy),
+ * one metadata line and diagnostics for encrypted storage.
  */
 export function PasswordResult({ result, copyPassword }: PasswordResultProps) {
     const { t, language } = useTranslation();
     const [isVisible, setIsVisible] = useState(false);
     const [copied, setCopied] = useState(false);
+    const [copying, setCopying] = useState(false);
 
-    // Новая карточка (другой компьютер или новый пароль после ротации) -
-    // снова маска: нельзя показывать секрет только потому, что у предыдущего
-    // пароля нажали «показать». Ключ - пара DN + значение пароля.
+    // A new card (different computer or a new password after rotation) is
+    // masked again: the secret must not stay visible just because "show" was
+    // pressed for the previous password. The key is the DN + password pair.
     useEffect(() => {
         setIsVisible(false);
         setCopied(false);
+        setCopying(false);
     }, [result?.dn, result?.password]);
 
-    // Показанный пароль сам маскируется через 30 секунд.
+    // The revealed password re-masks itself after 30 seconds.
     useEffect(() => {
         if (!isVisible) return;
         const timer = window.setTimeout(() => setIsVisible(false), AUTO_HIDE_MS);
@@ -53,8 +55,13 @@ export function PasswordResult({ result, copyPassword }: PasswordResultProps) {
     if (!result) return null;
 
     const handleCopy = async () => {
-        // Не показываем «Готово», если clipboard.writeText упал.
-        setCopied(await copyPassword());
+        // Don't show "Ready" if clipboard.writeText failed.
+        setCopying(true);
+        try {
+            setCopied(await copyPassword());
+        } finally {
+            setCopying(false);
+        }
     };
 
     return (
@@ -114,6 +121,8 @@ export function PasswordResult({ result, copyPassword }: PasswordResultProps) {
                             <button
                                 type="button"
                                 onClick={() => setIsVisible(!isVisible)}
+                                aria-label={isVisible ? t('app.hide') : t('app.show')}
+                                aria-pressed={isVisible}
                                 className="absolute right-3 top-1/2 -translate-y-1/2 p-2 text-muted-foreground hover:text-foreground transition-colors"
                                 title={isVisible ? t('app.hide') : t('app.show')}
                             >
@@ -130,6 +139,8 @@ export function PasswordResult({ result, copyPassword }: PasswordResultProps) {
                         type="button"
                         onClick={() => void handleCopy()}
                         disabled={!result.password}
+                        aria-label={copied ? t('app.ready') : t('search.copyBtn')}
+                        aria-busy={copying}
                         className={`relative font-bold h-[48px] sm:h-[52px] px-6 transition-colors w-full sm:w-[180px] sm:min-w-[180px] flex-shrink-0 ${
                             copied ? 'bg-green-600 hover:bg-green-700 border-transparent text-white' : ''
                         }`}

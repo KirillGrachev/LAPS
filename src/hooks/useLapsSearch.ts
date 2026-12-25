@@ -1,9 +1,9 @@
 /**
- * Логика вкладки поиска: запрос пароля LAPS, сброс/продление срока,
- * копирование с автоочисткой буфера обмена.
+ * Search tab logic: LAPS password lookup, expiry reset/renewal, and
+ * copy with clipboard auto-clear.
  *
- * Таймер автоочистки буфера хранится в ref и корректно отменяется при
- * новом копировании, очистке результата и размонтировании.
+ * The clipboard auto-clear timers live in a ref and are cancelled on a new
+ * copy, result clear, and unmount.
  */
 import { useCallback, useEffect, useRef } from 'react';
 import { toast } from 'sonner';
@@ -39,7 +39,7 @@ export function useLapsSearch() {
     const { t } = useTranslation();
     const { getMessage } = useErrorHandler();
 
-    /** Сессия могла истечь (выход в другом окне): возвращаем ко входу. */
+    /** Session may have expired (logout in another window): force re-login. */
     const handleFailure = useCallback(
         (err: unknown): string => {
             if (toIpcError(err).code === 'NOT_AUTHENTICATED') {
@@ -52,8 +52,9 @@ export function useLapsSearch() {
 
     const clipboardTimers = useRef<number[]>([]);
     /**
-     * Поколение запроса: «Очистить» и новый поиск/ротация инвалидируют
-     * предыдущий запрос, чтобы поздний ответ не вернул карточку с паролем.
+     * Request generation counter: clear, new search, or rotation invalidates
+     * the previous request so a late response cannot resurface a stale
+     * password card.
      */
     const requestSeq = useRef(0);
 
@@ -99,7 +100,7 @@ export function useLapsSearch() {
         [handleFailure, sessionEpoch, setError, setIsSearching, setLastSearchQuery, setResult, t],
     );
 
-    /** Сброс срока («сменить пароль сейчас») или запись конкретной даты. */
+    /** Reset expiry ("change password now") or rotate to a specific date. */
     const handleRotate = useCallback(
         async (mode: 'now' | 'at', localDateTime?: string) => {
             if (!result) return;
@@ -141,11 +142,11 @@ export function useLapsSearch() {
     );
 
     /**
-     * Копирование пароля + автоочистка буфера + событие аудита.
+     * Copy password, schedule clipboard auto-clear, record audit event.
      *
-     * Событие аудита пишет бэкенд в общий журнал и ожидается до отчёта об
-     * успехе: молчаливая потеря строки «copy» делает журнал неполным.
-     * Очистка сравнивает содержимое буфера в Rust: наружу значение не уходит.
+     * The audit event is awaited before the success toast because silently
+     * dropping it leaves an incomplete journal. Clearing compares clipboard
+     * contents inside Rust, so the password value is never exposed.
      */
     const copyPassword = useCallback(async (): Promise<boolean> => {
         if (!result?.password) return false;
@@ -199,7 +200,7 @@ export function useLapsSearch() {
                 try {
                     await clearClipboardIfEquals(password);
                 } catch {
-                    // Clipboard может быть недоступен - это best effort.
+                    // Clipboard may be unavailable; best effort only.
                 }
             })();
         }

@@ -1,18 +1,19 @@
-//! Нативный LDAP-клиент на `ldap3` (tokio): запросы к Active Directory
-//! выполняются напрямую из Rust - без PowerShell, RSAT и модуля LAPS.
+//! Native LDAP client built on `ldap3` (tokio): Active Directory queries
+//! are issued directly from Rust - no PowerShell, RSAT or LAPS module.
 //!
-//! Возможности:
-//! * StartTLS и LDAPS, опционально без проверки сертификата (внутренние CA);
-//! * интегрированная аутентификация текущей сессии Windows (SASL GSSAPI/SSPI)
-//!   или простой bind сервисной учёткой;
-//! * таймауты: `conn_timeout` на подключение и `with_timeout` на операции;
-//! * нормализация атрибутов записи с учётом того, что ldap3 уносит значения,
-//!   случайно оказавшиеся валидным UTF-8, в строковые атрибуты
-//!   (актуально для бинарных `objectGUID`, `msLAPS-EncryptedPassword`);
-//! * диагностика кодов отказа аутентификации AD (`data 52e` и т.п.).
+//! Features:
+//! * StartTLS and LDAPS, optionally without certificate validation
+//!   (internal CA);
+//! * integrated authentication of the current Windows session (SASL GSSAPI/SSPI)
+//!   or simple bind with a service account;
+//! * timeouts: `conn_timeout` for connecting and `with_timeout` per operation;
+//! * normalization of entry attributes accounting for the fact that ldap3
+//!   moves values that happen to be valid UTF-8 into string attributes
+//!   (relevant for binary `objectGUID` and `msLAPS-EncryptedPassword`);
+//! * diagnostics of AD authentication failure codes (`data 52e` etc.).
 //!
-//! Доменная логика LAPS живёт в [`crate::services::laps`]; этот модуль -
-//! только транспорт и разбор сырых записей.
+//! LAPS domain logic lives in [`crate::services::laps`]; this module is
+//! only transport and raw entry parsing.
 
 mod connect;
 mod errors;
@@ -34,20 +35,20 @@ use crate::error::AppError;
 use connect::{bind, connect};
 use errors::{classify_error, classify_search_result};
 
-/// Публичная обёртка классификации транспортного сбоя (`LdapError`) -
-/// для доменных модулей, работающих с `ldap3` напрямую.
+/// Public wrapper for classifying transport failures (`LdapError`) -
+/// for domain modules that work with `ldap3` directly.
 pub fn classify_transport_error(url: &str, error: &ldap3::LdapError) -> AppError {
     classify_error(url, error)
 }
 
-/// Публичная обёртка классификации кода результата LDAP-операции
-/// (поиск/модификация): rc=50 → `PermissionDenied`, rc=1+bind → `LdapAuth`, и т.д.
+/// Public wrapper for classifying the result code of an LDAP operation
+/// (search/modify): rc=50 → `PermissionDenied`, rc=1+bind → `LdapAuth`, etc.
 pub fn classify_result(url: &str, result: &ldap3::LdapResult) -> AppError {
     classify_search_result(url, result)
 }
 
-/// Открывает сессию: TCP/TLS-соединение + аутентификация.
-/// Возвращает соединение и длительность bind в мс (диагностика).
+/// Opens a session: TCP/TLS connection plus authentication.
+/// Returns the connection and bind duration in ms (for diagnostics).
 pub async fn open_session(
     credentials: &DirectoryCredentials<'_>,
 ) -> Result<(ldap3::Ldap, u64), AppError> {
@@ -56,7 +57,7 @@ pub async fn open_session(
     Ok((ldap, bind_ms))
 }
 
-/// Поля rootDSE, нужные приложению.
+/// rootDSE fields the application needs.
 #[derive(Debug, Clone, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RootDse {
@@ -64,8 +65,8 @@ pub struct RootDse {
     pub default_naming_context: Option<String>,
 }
 
-/// Читает rootDSE (пустой base, scope Base). Недоступность rootDSE
-/// не фатальна для поиска - возвращает пустую структуру.
+/// Reads rootDSE (empty base, scope Base). Unavailable rootDSE is not
+/// fatal for search - returns an empty struct.
 pub async fn read_root_dse(ldap: &mut ldap3::Ldap, url: &str) -> RootDse {
     let SearchResult(entries, result) = match ldap
         .with_timeout(OPERATION_TIMEOUT)
@@ -96,11 +97,12 @@ pub async fn read_root_dse(ldap: &mut ldap3::Ldap, url: &str) -> RootDse {
     root
 }
 
-/// Выполняет поиск и проверяет код результата.
+/// Performs a search and checks the result code.
 ///
-/// rc=4 (sizeLimitExceeded) - сервер вернул частичный ответ из-за
-/// своего size limit: для диагностики и точечных фильтров это успех,
-/// записи в ответе валидны. Ошибка - любой иной ненулевой код.
+/// rc=4 (sizeLimitExceeded) means the server returned a partial answer
+/// due to its own size limit: for diagnostics and targeted filters this
+/// is a success and the returned entries are valid. Any other non-zero
+/// code is an error.
 pub async fn search(
     ldap: &mut ldap3::Ldap,
     url: &str,
@@ -120,18 +122,37 @@ pub async fn search(
     Ok(entries.into_iter().map(NormalizedEntry::from_raw).collect())
 }
 
-/// Запись каталога с нормализованными (нижний регистр) именами атрибутов.
+/// Directory entry with normalized (lowercased) attribute names.
 ///
-/// AD возвращает имена атрибутов в своём регистре (`dNSHostName`,
-/// `msLAPS-Password`), а ldap3 раскладывает значения по двум картам:
-/// строковые и бинарные - причём бинарное значение, случайно оказавшееся
-/// валидным UTF-8, попадает в строковые. `NormalizedEntry` скрывает эти
-/// детали: `text()` и `binary()` ищут по обоим картам.
-#[derive(Debug, Clone)]
+/// AD returns attribute names in its own casing (`dNSHostName`,
+/// `msLAPS-Password`), and ldap3 splits values into two maps - string and
+/// binary - while a binary value that happens to be valid UTF-8 ends up
+/// in the string map. `NormalizedEntry` hides these details: `text()` and
+/// `binary()` look in both maps.
 pub struct NormalizedEntry {
     pub dn: String,
     attrs: HashMap<String, Vec<String>>,
     bins: HashMap<String, Vec<Vec<u8>>>,
+}
+
+/// Debug output never prints attribute values: entries contain LAPS
+/// secrets and a derive would print them fully, leaking into logs via
+/// `{:?}`. Only the DN and attribute names are printed - they are not
+/// secret and sufficient for search diagnostics.
+impl std::fmt::Debug for NormalizedEntry {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut attr_names: Vec<&str> = self.attrs.keys().map(String::as_str).collect();
+        attr_names.sort_unstable();
+        let mut bin_names: Vec<&str> = self.bins.keys().map(String::as_str).collect();
+        bin_names.sort_unstable();
+        f.debug_struct("NormalizedEntry")
+            .field("dn", &self.dn)
+            .field("attr_count", &self.attrs.len())
+            .field("attrs", &attr_names)
+            .field("bin_count", &self.bins.len())
+            .field("bins", &bin_names)
+            .finish()
+    }
 }
 
 impl NormalizedEntry {
@@ -139,8 +160,8 @@ impl NormalizedEntry {
         Self::from_search(SearchEntry::construct(raw))
     }
 
-    /// Конструктор из разобранной записи (используется и в тестах:
-    /// `ResultEntry` - «сырой» BER-тег, его в тестах не собрать).
+    /// Constructor from a parsed entry (also used in tests: `ResultEntry`
+    /// is a raw BER tag that cannot be built in tests).
     pub fn from_search(entry: SearchEntry) -> Self {
         let attrs = entry
             .attrs
@@ -159,7 +180,7 @@ impl NormalizedEntry {
         }
     }
 
-    /// Первое строковое значение атрибута (регистронезависимое имя).
+    /// First string value of the attribute (case-insensitive name).
     pub fn text(&self, name: &str) -> Option<String> {
         self.attrs
             .get(name)
@@ -169,8 +190,20 @@ impl NormalizedEntry {
             .map(str::to_string)
     }
 
-    /// Первое бинарное значение атрибута. Строковое значение, оказавшееся
-    /// валидным UTF-8, возвращается как его байты (особенность ldap3).
+    /// First string value of the attribute **without** trimming spaces.
+    ///
+    /// For secrets and other exact values: a password may start or end
+    /// with a space, and `text()` would corrupt it.
+    pub fn text_exact(&self, name: &str) -> Option<String> {
+        self.attrs
+            .get(name)
+            .and_then(|values| values.first())
+            .filter(|value| !value.is_empty())
+            .cloned()
+    }
+
+    /// First binary value of the attribute. A string value that turned out
+    /// to be valid UTF-8 is returned as its bytes (ldap3 quirk).
     pub fn binary(&self, name: &str) -> Option<Vec<u8>> {
         if let Some(value) = self.bins.get(name).and_then(|values| values.first()) {
             return Some(value.clone());
@@ -181,9 +214,9 @@ impl NormalizedEntry {
             .map(|value| value.as_bytes().to_vec())
     }
 
-    /// Затирает секретные атрибуты LAPS после построения карточки: в
-    /// `NormalizedEntry` иначе остаётся вторая копия пароля (или конверта)
-    /// до момента уничтожения записи.
+    /// Zeroes LAPS secret attributes after the card is built: otherwise
+    /// `NormalizedEntry` keeps a second copy of the password (or envelope)
+    /// until the entry is destroyed.
     pub fn scrub_laps_secrets(&mut self) {
         for name in [
             "ms-mcs-admpwd",
@@ -203,11 +236,11 @@ impl NormalizedEntry {
         }
     }
 
-    /// Признак присутствия атрибута (с любым непустым значением).
+    /// Whether the attribute is present (with any non-empty value).
     ///
-    /// Покрывает оба хранилища ldap3: бинарное значение, случайно
-    /// оказавшееся валидным UTF-8, уносится драйвером в строковые
-    /// атрибуты - `has` проверяет обе карты.
+    /// Covers both ldap3 stores: a binary value that happens to be valid
+    /// UTF-8 is moved by the driver into string attributes - `has` checks
+    /// both maps.
     pub fn has(&self, name: &str) -> bool {
         self.attrs
             .get(name)
@@ -251,5 +284,51 @@ mod tests {
         assert!(entry.has("mslaps-encryptedpassword"));
         assert!(!entry.has("ms-mcs-admpwd"));
         assert!(!entry.has("objectguid"));
+    }
+
+    #[test]
+    fn text_exact_keeps_secret_whitespace() {
+        let raw = SearchEntry {
+            dn: "CN=WS01,DC=company,DC=ru".to_string(),
+            attrs: HashMap::from([(
+                "ms-mcs-admpwd".to_string(),
+                vec!["  pass with spaces  ".to_string()],
+            )]),
+            bin_attrs: HashMap::new(),
+        };
+        let entry = NormalizedEntry::from_search(raw);
+        // text() trims edges, the password must come back as is.
+        assert_eq!(
+            entry.text("ms-mcs-admpwd").as_deref(),
+            Some("pass with spaces")
+        );
+        assert_eq!(
+            entry.text_exact("ms-mcs-admpwd").as_deref(),
+            Some("  pass with spaces  ")
+        );
+    }
+
+    #[test]
+    fn debug_never_prints_secret_values() {
+        let raw = SearchEntry {
+            dn: "CN=WS01,DC=company,DC=ru".to_string(),
+            attrs: HashMap::from([(
+                "msLAPS-Password".to_string(),
+                vec!["Sup3r-Secret-Value".to_string()],
+            )]),
+            bin_attrs: HashMap::from([(
+                "msLAPS-EncryptedPassword".to_string(),
+                vec![vec![0xDE, 0xAD, 0xBE, 0xEF]],
+            )]),
+        };
+        let entry = NormalizedEntry::from_search(raw);
+        let debug = format!("{entry:?}");
+        // Secret values never appear in debug output.
+        assert!(!debug.contains("Sup3r-Secret-Value"));
+        assert!(!debug.contains("0xDE"));
+        // DN and attribute names are printed - they are not secret and needed for diagnostics.
+        assert!(debug.contains("CN=WS01"));
+        assert!(debug.contains("mslaps-password"));
+        assert!(debug.contains("mslaps-encryptedpassword"));
     }
 }

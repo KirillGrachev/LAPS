@@ -7,17 +7,14 @@ interface TabWrapperProps {
     className?: string;
 }
 
-/**
- * Обёртка вкладки с мягким появлением. Вход в приложение (LoginScreen)
- * сюда не входит: там анимация «подъёма» намеренно убрана.
- */
+/** Soft fade-in wrapper for tabs. LoginScreen intentionally does not use it: the "rise" animation was removed there. */
 export function TabWrapper({ children, id, className = '' }: TabWrapperProps) {
     return (
         <motion.div
             key={id}
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
-            transition={{ duration: 0.22, ease: 'easeOut' }}
+            transition={{ duration: 0.2, ease: 'easeOut' }}
             className={`bg-background overflow-hidden flex flex-col ${className}`}
         >
             {children}

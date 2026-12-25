@@ -1,7 +1,8 @@
-//! Команды конфигурации и диагностики подключения.
+//! Configuration and connection diagnostics commands.
 
 use tauri::State;
 use tracing::info;
+use url::Url;
 
 use crate::error::AppError;
 use crate::services::audit::{current_actor, AuditAction, AuditLogger};
@@ -10,18 +11,18 @@ use crate::state::AppState;
 
 use super::{config_dir, run_blocking, write_audit, AdSession};
 
-/// Загрузка конфигурации. Учётных данных в конфигурации нет вовсе -
-/// вход выполняется при запуске и живёт только в памяти процесса.
+/// Load configuration. There are no credentials in the config at all -
+/// login happens at startup and lives only in process memory.
 #[tauri::command]
 pub async fn load_config(state: State<'_, AppState>) -> Result<AppConfig, AppError> {
     let config_dir = config_dir(&state).to_path_buf();
     run_blocking(move || ConfigStore::load(&config_dir)).await
 }
 
-/// Сохранение конфигурации (автосохранение из настроек). Возвращает
-/// итоговую конфигурацию, чтобы фронтенд синхронизировал нормализованные
-/// значения (trim, темы, флаги).
-/// Субъект аудита - живая сессия, а до входа - идентификатор будущей аутентификации.
+/// Save configuration (autosave from settings). Returns the final
+/// configuration so the frontend syncs normalized values (trim, themes, flags).
+/// Audit subject is the live session; before login it is the identifier of the
+/// future authentication.
 #[tauri::command]
 pub async fn save_config(
     state: State<'_, AppState>,
@@ -35,9 +36,9 @@ pub async fn save_config(
     };
     let saved = run_blocking(move || ConfigStore::save(&config_dir, config)).await?;
 
-    // Автосохранение может прийти дважды с тем же состоянием (например,
-    // переключатель + отложенный debounce). Не плодим одинаковые события.
-    // Включение/выключение тестового режима - значимое изменение, его пишем.
+    // Autosave can arrive twice with the same state (e.g. toggle + delayed
+    // debounce); don't emit duplicate events. Toggling test mode is a
+    // meaningful change, so we record it.
     if previous == saved {
         return Ok(saved);
     }
@@ -50,13 +51,7 @@ pub async fn save_config(
             None => current_actor(true, None),
         }
     };
-    let transport = if saved.ldap_url.starts_with("ldaps://") {
-        "ldaps"
-    } else if saved.use_start_tls {
-        "starttls"
-    } else {
-        "plain"
-    };
+    let transport = transport_type(&saved);
     let mut event = AuditLogger::event(
         actor,
         AuditAction::ConfigSaved,
@@ -71,16 +66,16 @@ pub async fn save_config(
     Ok(saved)
 }
 
-/// Диагностика подключения: bind (сессия / SSO / анонимно), rootDSE,
-/// пробная выборка компьютеров. Доступна до входа - администратор может
-/// настроить подключение до первой аутентификации; режим помечается
-/// в результате (`authMode`).
+/// Connection diagnostics: bind (session / SSO / anonymous), rootDSE,
+/// a trial computer query. Available before login - the administrator can
+/// set up the connection before the first authentication; the mode is marked
+/// in the result (`authMode`).
 #[tauri::command]
 pub async fn test_ldap_connection(state: State<'_, AppState>) -> Result<ConnectionTest, AppError> {
     let session = AdSession::ungated(&state).await?;
 
-    let auth_mode = session.auth_mode().to_string();
-    let credentials = session.credentials();
+    let auth_mode = session.auth_mode().as_str().to_string();
+    let credentials = session.credentials()?;
     let result = crate::services::laps::test_connection(&credentials, &auth_mode).await;
 
     let (code, details) = match &result {
@@ -107,13 +102,81 @@ pub async fn test_ldap_connection(state: State<'_, AppState>) -> Result<Connecti
     result
 }
 
-/// Однострочная выжимка сообщения для журнала.
+/// Single-line message excerpt for the log.
 fn truncate_for_log(message: &str) -> String {
     const MAX_LEN: usize = 200;
-    let single_line: String = message.chars().filter(|c| !c.is_control()).collect();
-    if single_line.chars().count() <= MAX_LEN {
-        single_line
+    let mut result = String::with_capacity(MAX_LEN + 1);
+    let mut count = 0usize;
+    for c in message.chars() {
+        if count >= MAX_LEN {
+            break;
+        }
+        if !c.is_control() {
+            result.push(c);
+            count += 1;
+        }
+    }
+    if count >= MAX_LEN {
+        result.push('…');
+    }
+    result
+}
+
+/// Computes the transport type from the LDAP configuration.
+fn transport_type(config: &AppConfig) -> &'static str {
+    let is_ldaps = Url::parse(config.ldap_url.trim())
+        .map(|url| url.scheme() == "ldaps")
+        .unwrap_or(false);
+    if is_ldaps {
+        "ldaps"
+    } else if config.use_start_tls {
+        "starttls"
     } else {
-        single_line.chars().take(MAX_LEN).collect::<String>() + "…"
+        "plain"
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn truncates_long_message_to_single_line() {
+        let long = "ошибка ".repeat(100);
+        let truncated = truncate_for_log(&long);
+        assert!(truncated.chars().count() <= 201);
+        assert!(!truncated.contains('\n'));
+        assert!(truncate_for_log("коротко\nмногострочно").contains("коротко"));
+        assert!(!truncate_for_log("коротко\nмногострочно").contains('\n'));
+    }
+
+    #[test]
+    fn transport_type_for_ldaps_url() {
+        let config = AppConfig {
+            ldap_url: "ldaps://dc1.company.ru".to_string(),
+            use_start_tls: false,
+            ..Default::default()
+        };
+        assert_eq!(transport_type(&config), "ldaps");
+    }
+
+    #[test]
+    fn transport_type_for_starttls() {
+        let config = AppConfig {
+            ldap_url: "ldap://dc1.company.ru".to_string(),
+            use_start_tls: true,
+            ..Default::default()
+        };
+        assert_eq!(transport_type(&config), "starttls");
+    }
+
+    #[test]
+    fn transport_type_for_plain() {
+        let config = AppConfig {
+            ldap_url: "ldap://dc1.company.ru".to_string(),
+            use_start_tls: false,
+            ..Default::default()
+        };
+        assert_eq!(transport_type(&config), "plain");
     }
 }

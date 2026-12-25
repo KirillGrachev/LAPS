@@ -1,27 +1,28 @@
 /**
- * Мок-реализация IPC для разработки интерфейса в браузере (`npm run dev`
- * вне Tauri). Повторяет контракты Rust-команд и хранит состояние в
- * localStorage, чтобы настройки и журнал переживали перезагрузку страницы.
+ * Mock IPC implementation for developing the UI in the browser (`npm run dev`
+ * outside Tauri). It mirrors the Rust command contracts and keeps state in
+ * localStorage so settings and the audit log survive page reloads.
  *
- * Демо-компьютеры покрывают все сценарии доменной логики:
- * * `WS01`      - Windows LAPS, открытое хранение (основной сценарий);
+ * Demo computers cover all domain logic scenarios:
+ * * `WS01`      - Windows LAPS, plain-text storage (main scenario);
  * * `SRV-LEG01` - legacy LAPS (ms-Mcs-AdmPwd);
- * * `WS03`      - Windows LAPS, только шифрованный пароль (диагностика);
- * * `WS-NOLAPS` - компьютер без данных LAPS (ошибка NO_LAPS_DATA);
- * * всё прочее  - COMPUTER_NOT_FOUND.
+ * * `WS03`      - Windows LAPS, encrypted password only (diagnostics);
+ * * `WS04`      - Windows LAPS, decrypted via DPAPI-NG (decrypted: true);
+ * * `WS-NOLAPS` - computer without LAPS data (NO_LAPS_DATA error);
+ * * anything else - COMPUTER_NOT_FOUND.
  */
 import type { AppConfig, AuditEvent, AuditPage, AppEnvironment, ConnectionTest, LapsInfo, IpcError } from '../types';
 
 const LS_CONFIG = 'kmaruda-laps-mock-config';
 const LS_AUDIT = 'kmaruda-laps-mock-audit';
 
-/** Сессия входа живёт только в памяти вкладки (как на бэкенде). */
+/** Login session lives only in tab memory (as on the backend). */
 let mockSession: { actor: string; integrated: boolean } | null = null;
 
-/** In-memory замена буфера обмена: веб-версия не трогает системный буфер. */
+/** In-memory clipboard replacement: the web version never touches the system clipboard. */
 let mockClipboard = '';
 
-/** Тестовый режим из реального конфига (в desktop он не лежит в localStorage). */
+/** Test mode comes from the real config (in desktop it is not stored in localStorage). */
 let mockTestMode = false;
 
 export function setMockTestMode(value: boolean): void {
@@ -41,7 +42,7 @@ const DEFAULT_CONFIG: AppConfig = {
     testMode: false,
 };
 
-/** Сброс демо-сессии (переключение тестового режима, выход). */
+/** Reset demo session (test mode switch, logout). */
 export function mockResetSession(): void {
     mockSession = null;
     mockClipboard = '';
@@ -187,7 +188,7 @@ function demoComputer(query: string): LapsInfo {
     fail('COMPUTER_NOT_FOUND', `Компьютер не найден в Active Directory: «${query}» не найден в DC=company,DC=ru.`);
 }
 
-/** Имитация IPC бэкенда для тестового режима, включая сетевую задержку. */
+/** Mock backend IPC for test mode, including network delay. */
 export async function mockInvoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
     await new Promise((resolve) => setTimeout(resolve, 350));
 
@@ -263,8 +264,8 @@ export async function mockInvoke<T>(cmd: string, args?: Record<string, unknown>)
                 return info as T;
             } catch (err) {
                 const ipc = err as IpcError;
-                // Журнал тестового режима повторяет бэкенд: неудачный поиск
-                // тоже пишет строку search_failed с кодом ошибки.
+                // Test-mode log mirrors the backend: failed searches also write
+                // a search_failed entry with the error code.
                 pushAudit({
                     action: 'search_failed',
                     target: query.trim(),

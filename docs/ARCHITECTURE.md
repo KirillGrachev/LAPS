@@ -11,25 +11,9 @@ in [ADMIN](ADMIN.md), [BUILD](BUILD.md) and [TROUBLESHOOTING](TROUBLESHOOTING.md
 
 ## Process model
 
-```
-┌───────────────────────────── WebView2 ─────────────────────────────┐
-│ React 19 + TypeScript                                              │
-│   screens → contexts → hooks → lib/ipc.ts (typed invoke)           │
-└───────────────────────────────┬────────────────────────────────────┘
-                                │ Tauri IPC (JSON, camelCase)
-┌───────────────────────────────▼────────────────────────────────────┐
-│ Rust: commands/*  — validation, session gate, audit, error mapping  │
-│        services/ldap/*  — ldap3 transport (Tokio)                   │
-│        services/laps/*  — query, parse, decrypt, expiration, time   │
-│        services/config/* — secret-free model, validation, store     │
-│        services/audit.rs — journal, rotation, pagination            │
-└───────────────────────────────┬────────────────────────────────────┘
-                                │ LDAPS / StartTLS        │ Win32
-                        ┌───────▼────────┐        ┌───────▼─────────┐
-                        │ Domain         │        │ lapsutil.dll    │
-                        │ controller(s)  │        │ dpapi-ng / KDS  │
-                        └────────────────┘        └─────────────────┘
-```
+![Process model: React UI in WebView2 sends typed IPC commands to the Rust backend, which talks to a domain controller over LDAP and to lapsutil.dll over Win32](images/architecture.png)
+
+Source: [diagrams/architecture.mmd](diagrams/architecture.mmd) (SVG: [images/architecture.svg](images/architecture.svg)).
 
 One process, no sidecars and no local HTTP service. The only network protocol
 is LDAP; OS integration is Win32 (LDAP TLS through `ldap3`, DPAPI-NG through

@@ -1,23 +1,24 @@
 /*
- * Хуки NSIS-шаблона Tauri: закрываем запущенное приложение до установки
- * и удаления. Без этого exe и файлы кэша залочены живым процессом, и
- * повторная установка падает ошибкой «файл используется».
+ * Tauri NSIS template hooks: close the running app before install and
+ * uninstall. Otherwise the exe and cache files stay locked by the live
+ * process, and reinstall fails with "file in use".
  *
- * Сначала мягкое завершение (WM_CLOSE): приложение успевает сбросить
- * отложенные операции (запись конфига, flush журнала аудита).
- * Затем страховочное жёсткое — если окно не закрылось само. Обе команды
- * безопасны при незапущенном приложении: ненулевой код игнорируется.
+ * First a graceful kill (WM_CLOSE): the app gets a chance to flush pending
+ * operations (config write, audit log flush). Then a fallback hard kill if
+ * the window did not close on its own. Both are safe when the app is not
+ * running: a non-zero exit code is ignored.
  */
 
 !macro NSIS_HOOK_PREINIT
   /*
-   * Вместо стоковой строки футера «Nullsoft Install System v3.11» —
-   * наш нейминг: футер страниц установщика показывает продукт, а не NSIS.
+   * Replaces the stock "Nullsoft Install System v3.11" footer line with our
+   * branding: the installer page footer shows the product, not NSIS.
    */
   BrandingText "KMAruda LAPS · (c) КМАруда, 2026"
   /*
-   * Компания в version-info файла (вкладка «Подробно» в свойствах).
-   * На поле «Издатель» в UAC не влияет: то берётся только из подписи.
+   * Company in the file's version info (the "Details" tab in file
+   * properties). Does not affect the UAC "Publisher" field: that is taken
+   * only from the signature.
    */
   VIAddVersionKey "CompanyName" "КМАруда"
   VIAddVersionKey "ProductName" "KMAruda LAPS"
@@ -26,17 +27,25 @@
 !macroend
 
 !macro NSIS_HOOK_PREINSTALL
-  nsExec::ExecToLog 'taskkill /IM "KMAruda LAPS.exe"'
+  nsExec::ExecToLog 'taskkill /T /IM "KMAruda LAPS.exe"'
+  Pop $0
+  nsExec::ExecToLog 'taskkill /T /IM "kmaruda-laps.exe"'
   Pop $0
   Sleep 1500
-  nsExec::ExecToLog 'taskkill /F /IM "KMAruda LAPS.exe"'
+  nsExec::ExecToLog 'taskkill /T /F /IM "KMAruda LAPS.exe"'
+  Pop $0
+  nsExec::ExecToLog 'taskkill /T /F /IM "kmaruda-laps.exe"'
   Pop $0
 !macroend
 
 !macro NSIS_HOOK_PREUNINSTALL
-  nsExec::ExecToLog 'taskkill /IM "KMAruda LAPS.exe"'
+  nsExec::ExecToLog 'taskkill /T /IM "KMAruda LAPS.exe"'
+  Pop $0
+  nsExec::ExecToLog 'taskkill /T /IM "kmaruda-laps.exe"'
   Pop $0
   Sleep 1500
-  nsExec::ExecToLog 'taskkill /F /IM "KMAruda LAPS.exe"'
+  nsExec::ExecToLog 'taskkill /T /F /IM "KMAruda LAPS.exe"'
+  Pop $0
+  nsExec::ExecToLog 'taskkill /T /F /IM "kmaruda-laps.exe"'
   Pop $0
 !macroend

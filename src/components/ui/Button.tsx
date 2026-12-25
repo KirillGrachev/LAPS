@@ -5,8 +5,8 @@ export interface ButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {
 }
 
 /**
- * Минималистичные кнопки без обводок и теней: разделение слоёв -
- * только фоном (требование дизайна продукта).
+ * Minimalist buttons without borders or shadows: layer separation is
+ * conveyed by background color only (product design requirement).
  */
 export const Button = forwardRef<HTMLButtonElement, ButtonProps>(
     ({ className = '', variant = 'primary', ...props }, ref) => {

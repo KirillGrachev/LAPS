@@ -1,26 +1,26 @@
-//! Управление сроком истечения пароля LAPS (сброс/продление).
+//! LAPS password expiration management (reset/extend).
 //!
-//! Механика обоих поколений LAPS одинакова: агент на компьютере при
-//! очередном применении политики сравнивает срок истечения с текущим
-//! временем и генерирует новый пароль, если срок наступил. Поэтому:
-//! * **«Сбросить сейчас»** - записываем в атрибут **текущий** FILETIME
-//!   (поведение Microsoft-командлета `Set-LapsADPasswordExpirationTime`
-//!   без `-WhenEffective`: срок наступает немедленно). Удалять атрибут
-//!   нельзя: агент не обязан трактовать отсутствие значения как
-//!   «истёк», а часть контроллеров домена запрещает удаление;
-//! * **«Продлить/изменить срок»** - пишем новый FILETIME в атрибут.
+//! The mechanism is the same for both LAPS generations: the agent on the
+//! machine compares the expiration time with the current time at each policy
+//! application and generates a new password once the time is reached. So:
+//! * **"Reset now"** - write the **current** FILETIME into the attribute
+//!   (behavior of the Microsoft cmdlet `Set-LapsADPasswordExpirationTime`
+//!   without `-WhenEffective`: the time is reached immediately). The attribute
+//!   must not be deleted: the agent is not required to treat a missing value
+//!   as "expired", and some domain controllers forbid deletion;
+//! * **"Extend/change expiration"** - write a new FILETIME into the attribute.
 //!
-//! Атрибуты, в которые умеем писать:
+//! Attributes we can write:
 //! * legacy LAPS - `ms-Mcs-AdmPwdExpirationTime`;
 //! * Windows LAPS - `msLAPS-PasswordExpirationTime`.
 //!
-//! В смешанном домене (присутствуют оба) обновляются оба, чтобы агенты
-//! любого поколения увидели согласованное значение.
+//! In a mixed domain (both present) both are updated so agents of any
+//! generation see a consistent value.
 //!
-//! Права: операция требует делегированного разрешения
-//! «Reset msLAPS password expiration» (Windows LAPS) или Write на
-//! `ms-Mcs-AdmPwdExpirationTime` (legacy). Отказ AD (rc=50) превращается
-//! в [`AppError::PermissionDenied`] с инструкцией для администратора домена.
+//! Rights: the operation requires the delegated permission
+//! "Reset msLAPS password expiration" (Windows LAPS) or Write on
+//! `ms-Mcs-AdmPwdExpirationTime` (legacy). AD denial (rc=50) is converted
+//! into [`AppError::PermissionDenied`] with instructions for the domain admin.
 
 use std::collections::HashSet;
 
@@ -31,32 +31,31 @@ use crate::error::AppError;
 use super::model::LapsInfo;
 use super::time;
 
-/// Режим изменения срока истечения.
+/// Expiration rotation mode.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RotationMode {
-    /// Немедленный сброс: в атрибут пишется текущий момент, срок уже
-    /// наступил. Агент сгенерирует новый пароль при следующем применении
-    /// политики.
+    /// Immediate reset: the current moment is written into the attribute, so
+    /// the expiration is already reached. The agent generates a new password
+    /// at the next policy application.
     Now,
-    /// Запись конкретной даты (наивная локальная строка
-    /// `YYYY-MM-DDTHH:MM[:SS]` из datetime-пикера интерфейса).
+    /// A specific date (naive local string
+    /// `YYYY-MM-DDTHH:MM[:SS]` from the UI datetime picker).
     At(String),
 }
 
-/// Верхняя граница разумности для пользовательской даты: +10 лет.
+/// Upper sanity bound for a user-chosen date: +10 years.
 const MAX_FUTURE_YEARS: i64 = 10;
 
-/// LDAP-имена атрибутов срока истечения в том регистре, в котором их
-/// ожидает сервер (запись чувствительна к точному display-имени атрибута
-/// не больше, чем поиск, но используем канонические имена из схемы).
+/// LDAP names of the expiration attributes in the case the server expects
+/// (canonical schema names).
 const WRITABLE_WIN_EXPIRATION: &str = "msLAPS-PasswordExpirationTime";
 const WRITABLE_LEGACY_EXPIRATION: &str = "ms-Mcs-AdmPwdExpirationTime";
 
-/// Строит набор модификаций для сброса/продления срока по текущему
-/// состоянию объекта (какие атрибуты физически присутствуют).
-/// Точный источник правды - признак rotation_possible из парсера
-/// (вычисляется по фактическому наличию атрибутов срока).
-/// Разумность: не раньше 2000 года и не позже +10 лет.
+/// Builds the modification set for reset/extend based on the current state
+/// of the object (which expiration attributes are physically present).
+/// Source of truth - the `rotation_possible` flag from the parser (computed
+/// from the actual presence of expiration attributes).
+/// Sanity bound: not before year 2000 and not later than +10 years.
 pub fn build_rotation_mods(
     info: &LapsInfo,
     mode: &RotationMode,
@@ -80,9 +79,9 @@ pub fn build_rotation_mods(
     }
 
     let mods = match mode {
-        // Сброс - это «срок наступил сейчас», а не удаление атрибута:
-        // ровно так работает Set-LapsADPasswordExpirationTime без
-        // -WhenEffective. Агент увидит истёкший срок на следующем цикле.
+        // Reset means "expiration is now", not deleting the attribute:
+        // this is exactly how Set-LapsADPasswordExpirationTime works without
+        // -WhenEffective. The agent sees an expired time at the next cycle.
         RotationMode::Now => replace_targets(targets, time::now_filetime()),
         RotationMode::At(local) => {
             let filetime = time::parse_local_naive_to_filetime(local).ok_or_else(|| {
@@ -104,7 +103,7 @@ pub fn build_rotation_mods(
     Ok(mods)
 }
 
-/// Модификации `Replace` с одинаковым FILETIME для всех целевых атрибутов.
+/// `Replace` modifications with the same FILETIME for all target attributes.
 fn replace_targets(targets: Vec<&'static str>, filetime: i64) -> Vec<Mod<String>> {
     let value = filetime.to_string();
     targets
@@ -113,8 +112,8 @@ fn replace_targets(targets: Vec<&'static str>, filetime: i64) -> Vec<Mod<String>
         .collect()
 }
 
-/// Определяет, в какие атрибуты писать, по фактическому присутствию
-/// атрибутов срока истечения на объекте.
+/// Decides which attributes to write based on the actual presence of the
+/// expiration attributes on the object.
 fn rotation_targets(info: &LapsInfo) -> Vec<&'static str> {
     let mut targets: Vec<&'static str> = Vec::new();
     if info.win_expiration_present {
@@ -161,8 +160,8 @@ mod tests {
     }
 
     #[test]
-    /// «Сбросить сейчас» - Replace с текущим FILETIME, а не Delete:
-    /// отсутствие атрибута не означает «срок истёк».
+    /// "Reset now" - Replace with the current FILETIME, not Delete:
+    /// a missing attribute does not mean "expired".
     fn now_mode_writes_current_filetime() {
         let before = time::now_filetime();
         let mods = build_rotation_mods(
@@ -194,8 +193,8 @@ mod tests {
     }
 
     #[test]
-    /// Будущая дата: FILETIME больше текущего и совпадает
-    /// с результатом прямого преобразования той же строки.
+    /// Future date: FILETIME greater than the current one and equal to
+    /// the direct conversion of the same string.
     fn at_mode_writes_filetime() {
         let mods = build_rotation_mods(
             &info(LapsFlavor::Legacy, true, false, false, true),

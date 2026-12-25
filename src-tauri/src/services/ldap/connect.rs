@@ -1,17 +1,18 @@
-//! Установка соединения и аутентификация (StartTLS/LDAPS, GSSAPI/SSPI).
+//! Connection setup and authentication (StartTLS/LDAPS, GSSAPI/SSPI).
 //!
-//! Режимы аутентификации (по убыванию приоритета):
-//! 1. **Интегрированная** - SASL GSSAPI под текущей сессией Windows
-//!    (Kerberos/NTLM через SSPI). Пароль не вводится и не хранится:
-//!    инженер работает под своей доменной учёткой, права чтения
-//!    LAPS-атрибутов делегируются группе поддержки на стороне AD.
-//! 2. **Простой bind** - учётная запись, введённая на экране входа
-//!    (DN/UPN/sAMAccountName + пароль из памяти сессии).
-//! 3. **Анонимный** - только если учётка не задана (современные домены
-//!    анонимный поиск запрещают; ошибка классифицируется в `errors.rs`).
+//! Authentication modes (in descending priority):
+//! 1. **Integrated** - SASL GSSAPI under the current Windows session
+//!    (Kerberos/NTLM via SSPI). No password is entered or stored: the
+//!    engineer works under their own domain account, and read access to
+//!    LAPS attributes is delegated to the support group on the AD side.
+//! 2. **Simple bind** - the account entered on the login screen
+//!    (DN/UPN/sAMAccountName + password from session memory).
+//! 3. **Anonymous** - only if no account is set (modern domains forbid
+//!    anonymous search; the error is classified in `errors.rs`).
 
 use ldap3::{LdapConnAsync, LdapConnSettings};
 use tracing::{debug, info};
+use url::Url;
 
 use crate::error::AppError;
 
@@ -23,78 +24,136 @@ pub(super) fn non_empty(value: &str) -> Option<&str> {
     (!trimmed.is_empty()).then_some(trimmed)
 }
 
-/// Открывает LDAP-соединение с заданными настройками.
-///
-/// Драйвер соединения должен жить всё время работы с LDAP.
-pub(super) async fn connect(
-    credentials: &DirectoryCredentials<'_>,
-) -> Result<ldap3::Ldap, AppError> {
-    let url = credentials.ldap_url.trim();
-    let lower = url.to_ascii_lowercase();
-    if !(lower.starts_with("ldap://") || lower.starts_with("ldaps://")) {
+/// Parses the LDAP server URL into a `Url`: an `ldap://` or `ldaps://` scheme
+/// with a non-empty host. Userinfo, query and fragment are deliberately not
+/// rejected here: `validate_ldap_url` already rejects them on save, and this
+/// must keep accepting whatever the pre-url-crate manual parsing accepted.
+fn parse_ldap_url(raw: &str) -> Result<Url, AppError> {
+    let trimmed = raw.trim();
+    // Checked before parsing: the WHATWG parser silently strips \t\n\r,
+    // so a post-parse check would never see them.
+    if trimmed.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return Err(AppError::Validation(
+            "Адрес сервера содержит недопустимые символы".into(),
+        ));
+    }
+    let url = Url::parse(trimmed).map_err(|_| {
+        AppError::Validation("Адрес сервера должен начинаться с ldap:// или ldaps://".into())
+    })?;
+    if !matches!(url.scheme(), "ldap" | "ldaps") {
         return Err(AppError::Validation(
             "Адрес сервера должен начинаться с ldap:// или ldaps://".into(),
         ));
     }
-    let is_ldap = lower.starts_with("ldap://");
-
-    // Пароли LAPS и учётные данные не должны идти по открытому LDAP.
-    // Для ldap:// StartTLS включается автоматически; ldaps:// уже шифрован.
-    let start_tls = credentials.use_start_tls || is_ldap;
-    if !is_secure_transport(&lower, start_tls) {
-        return Err(AppError::LdapInsecure(format!(
-            "{url}: соединение не шифруется. Используйте ldaps://<dc>:636 \
-             или StartTLS (Настройки → Active Directory)."
-        )));
+    // An empty host parses successfully, but ldap3 cannot connect without one.
+    if url.host_str().filter(|h| !h.is_empty()).is_none() {
+        return Err(AppError::Validation(
+            "В адресе LDAP-сервера не указан хост".into(),
+        ));
     }
+    Ok(url)
+}
 
-    // Схема в URL нормализована валидацией конфигурации, но сессия может
-    // прийти из старого config.json - приводим её здесь ещё раз.
-    let normalized = {
-        let (_, rest) = url.split_once("://").unwrap_or(("", url));
-        if lower.starts_with("ldaps://") {
-            format!("ldaps://{rest}")
-        } else {
-            format!("ldap://{rest}")
+/// Prepared connection plan: normalized URL and the StartTLS decision.
+///
+/// The StartTLS decision is made by `TransportPlan`, not the caller: for
+/// `ldap://` the extension is enabled automatically (otherwise the password
+/// would travel in plaintext), for `ldaps://` it is not needed - the
+/// transport is already encrypted. The `use_start_tls` config flag is not
+/// read here: validation and config loading force it on for `ldap://`
+/// (see `validate_request`, `store::load_from_disk`).
+struct TransportPlan {
+    url: String,
+    start_tls: bool,
+}
+
+impl TransportPlan {
+    fn new(raw_url: &str) -> Result<Self, AppError> {
+        let url = parse_ldap_url(raw_url)?;
+        let start_tls = url.scheme() == "ldap";
+        // Defensive invariant: the plan is always encrypted (ldaps:// or ldap:// + StartTLS).
+        if !is_secure_transport(url.as_str(), start_tls) {
+            return Err(AppError::LdapInsecure(format!(
+                "{url}: соединение не шифруется. Используйте ldaps://<dc>:636 \
+                 или StartTLS (Настройки → Active Directory)."
+            )));
         }
-    };
+        // `as_str()` lowercases the scheme (an old config.json may carry
+        // `LDAP://DC1`) and keeps the rest of the URL untouched, matching
+        // the previous manual parsing.
+        Ok(Self {
+            url: url.as_str().to_string(),
+            start_tls,
+        })
+    }
+}
+
+/// Opens an LDAP connection with the given settings.
+///
+/// The connection driver must stay alive for the whole duration of LDAP work.
+pub(super) async fn connect(
+    credentials: &DirectoryCredentials<'_>,
+) -> Result<ldap3::Ldap, AppError> {
+    let plan = TransportPlan::new(credentials.ldap_url)?;
 
     let mut settings = LdapConnSettings::new().set_conn_timeout(CONNECT_TIMEOUT);
-    if start_tls && is_ldap {
+    if plan.start_tls {
         settings = settings.set_starttls(true);
     }
     if credentials.allow_invalid_tls {
         settings = settings.set_no_tls_verify(true);
     }
 
-    let (conn, ldap) = LdapConnAsync::with_settings(settings, &normalized)
+    let (conn, ldap) = LdapConnAsync::with_settings(settings, &plan.url)
         .await
-        .map_err(|e| classify_error(url, &e))?;
+        .map_err(|e| classify_error(credentials.ldap_url.trim(), &e))?;
 
     ldap3::drive!(conn);
 
-    if start_tls && is_ldap {
-        info!(url, "StartTLS включён (автоматически для ldap://)");
+    if plan.start_tls {
+        info!(url = %plan.url, "StartTLS включён (автоматически для ldap://)");
     }
     Ok(ldap)
 }
 
-/// Шифруется ли транспорт: `ldaps://` или `ldap://` + StartTLS.
+/// Whether the transport is encrypted: `ldaps://` or `ldap://` + StartTLS.
 fn is_secure_transport(url: &str, use_start_tls: bool) -> bool {
-    url.starts_with("ldaps://") || (url.starts_with("ldap://") && use_start_tls)
+    match Url::parse(url.trim()) {
+        Ok(parsed) => match parsed.scheme() {
+            "ldaps" => true,
+            "ldap" => use_start_tls,
+            _ => false,
+        },
+        Err(_) => false,
+    }
 }
 
-/// Извлекает FQDN хоста из LDAP-URL (нужен для SPN `ldap/<fqdn>` в GSSAPI).
-#[cfg(any(windows, test))]
-pub(super) fn extract_host_fqdn(url: &str) -> String {
-    let without_scheme = url.split_once("://").map(|(_, rest)| rest).unwrap_or(url);
-    let host_port = without_scheme.split('/').next().unwrap_or(without_scheme);
-    host_port.split(':').next().unwrap_or(host_port).to_string()
-}
-
-/// Аутентификация соединения. Возвращает длительность bind, мс.
+/// Extracts the host FQDN from an LDAP URL (needed for the `ldap/<fqdn>` SPN in GSSAPI).
 ///
-/// На Windows - Kerberos/NTLM-билет текущего вошедшего в систему пользователя (SSPI).
+/// Returns `None` if the URL cannot be parsed into a host: no scheme, empty
+/// host, or userinfo (`user:pass@host`) - ldap3 does not support them, and
+/// a GSSAPI bind under such an SPN is guaranteed to fail. Deliberately more
+/// lenient than `parse_ldap_url` (any scheme, query/fragment allowed): the
+/// caller must get `None`, not an error, for unusable addresses.
+#[cfg(any(windows, test))]
+pub(super) fn extract_host_fqdn(url: &str) -> Option<String> {
+    let parsed = Url::parse(url.trim()).ok()?;
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return None;
+    }
+    match parsed.host() {
+        // The SPN must not carry the brackets an IPv6 host keeps in the URL.
+        Some(url::Host::Ipv6(addr)) => Some(addr.to_string()),
+        _ => {
+            let host = parsed.host_str()?;
+            (!host.is_empty()).then(|| host.to_string())
+        }
+    }
+}
+
+/// Authenticates the connection. Returns the bind duration in milliseconds.
+///
+/// On Windows - the Kerberos/NTLM ticket of the currently logged-in user (SSPI).
 pub(super) async fn bind(
     ldap: &mut ldap3::Ldap,
     credentials: &DirectoryCredentials<'_>,
@@ -104,7 +163,11 @@ pub(super) async fn bind(
     if credentials.use_integrated_auth {
         #[cfg(windows)]
         {
-            let fqdn = extract_host_fqdn(credentials.ldap_url);
+            let fqdn = extract_host_fqdn(credentials.ldap_url).ok_or_else(|| {
+                AppError::Validation(
+                    "Не удалось определить имя хоста контроллера домена из адреса сервера".into(),
+                )
+            })?;
             debug!(fqdn = %fqdn, "LDAP: интегрированная аутентификация (GSSAPI/SSPI)");
             let result = ldap
                 .with_timeout(OPERATION_TIMEOUT)
@@ -168,11 +231,94 @@ mod tests {
 
     #[test]
     fn extracts_host_fqdn_from_ldap_urls() {
-        assert_eq!(extract_host_fqdn("ldap://dc1.company.ru"), "dc1.company.ru");
+        assert_eq!(
+            extract_host_fqdn("ldap://dc1.company.ru"),
+            Some("dc1.company.ru".into())
+        );
         assert_eq!(
             extract_host_fqdn("ldaps://dc1.company.ru:636"),
-            "dc1.company.ru"
+            Some("dc1.company.ru".into())
         );
-        assert_eq!(extract_host_fqdn("ldap://10.0.0.5:389/"), "10.0.0.5");
+        assert_eq!(
+            extract_host_fqdn("ldap://10.0.0.5:389/"),
+            Some("10.0.0.5".into())
+        );
+        assert_eq!(
+            extract_host_fqdn("ldap://dc1.company.ru?x=1"),
+            Some("dc1.company.ru".into())
+        );
+        assert_eq!(
+            extract_host_fqdn("ldap://dc1.company.ru#frag"),
+            Some("dc1.company.ru".into())
+        );
+        assert_eq!(
+            extract_host_fqdn("ldaps://[fd00::dc1]:636"),
+            Some("fd00::dc1".into())
+        );
+        assert_eq!(
+            extract_host_fqdn("ldap://[fd00::dc1]"),
+            Some("fd00::dc1".into())
+        );
+        assert_eq!(
+            extract_host_fqdn("ldap://dc1.company.ru/DC=company,DC=ru"),
+            Some("dc1.company.ru".into())
+        );
+        assert_eq!(
+            extract_host_fqdn("LDAP://DC1.company.ru"),
+            Some("DC1.company.ru".into())
+        );
+        assert_eq!(
+            extract_host_fqdn("ldap://@dc1.company.ru"),
+            Some("dc1.company.ru".into())
+        );
+    }
+
+    #[test]
+    fn extract_host_fqdn_rejects_unusable_authorities() {
+        assert_eq!(extract_host_fqdn("ldap://user:pass@dc1.company.ru"), None);
+        assert_eq!(extract_host_fqdn("ldap://"), None);
+        assert_eq!(extract_host_fqdn("ldap://:389"), None);
+        assert_eq!(extract_host_fqdn("dc1.company.ru"), None);
+    }
+
+    #[test]
+    fn transport_plan_normalizes_scheme_and_start_tls() {
+        let plan = TransportPlan::new("LDAP://DC1.company.ru").expect("валидный план");
+        assert_eq!(plan.url, "ldap://DC1.company.ru");
+        assert!(plan.start_tls);
+
+        let plan = TransportPlan::new("  ldaps://DC1.company.ru:636  ").expect("валидный план");
+        assert_eq!(plan.url, "ldaps://DC1.company.ru:636");
+        assert!(!plan.start_tls);
+    }
+
+    #[test]
+    fn transport_plan_rejects_non_ldap_scheme() {
+        assert!(matches!(
+            TransportPlan::new("https://dc1.company.ru"),
+            Err(AppError::Validation(_))
+        ));
+        assert!(matches!(
+            TransportPlan::new("dc1.company.ru"),
+            Err(AppError::Validation(_))
+        ));
+    }
+
+    #[test]
+    fn transport_plan_rejects_missing_host() {
+        for raw in ["ldap://", "ldap://:389"] {
+            assert!(matches!(
+                TransportPlan::new(raw),
+                Err(AppError::Validation(_))
+            ));
+        }
+    }
+
+    #[test]
+    fn transport_plan_rejects_embedded_whitespace() {
+        assert!(matches!(
+            TransportPlan::new("ldap://dc 1.company.ru"),
+            Err(AppError::Validation(_))
+        ));
     }
 }

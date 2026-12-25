@@ -1,8 +1,8 @@
 /**
- * Форматирование дат и статусов срока действия пароля LAPS.
+ * Formatting of LAPS password dates and expiration statuses.
  *
- * Бэкенд отдаёт время в RFC 3339 с локальным смещением
- * (`2026-10-07T12:00:00+03:00`) - `parseISO` из date-fns читает его как есть.
+ * Backend sends time in RFC 3339 with a local offset (`2026-10-07T12:00:00+03:00`);
+ * `parseISO` from date-fns reads it as-is.
  */
 import { differenceInCalendarDays, format, isValid, parseISO } from 'date-fns';
 import { enUS, ru } from 'date-fns/locale';
@@ -12,7 +12,7 @@ export function dateLocale(language: Language) {
     return language === 'ru' ? ru : enUS;
 }
 
-/** Абсолютная дата/время: `07.10.2026 12:00`. Некорректный ввод → as-is. */
+/** Absolute date/time: `07.10.2026 12:00`. Invalid input is returned as-is. */
 export function formatDateTime(value: string | null | undefined, language: Language): string {
     if (!value) return '';
     try {
@@ -24,7 +24,7 @@ export function formatDateTime(value: string | null | undefined, language: Langu
     }
 }
 
-/** Дата/время для журнала: `05.10.2026 14:03:02` - привычный деловой вид. */
+/** Date/time for logs: `05.10.2026 14:03:02` - standard business format. */
 export function formatLogTime(value: string, language: Language): string {
     try {
         const date = parseISO(value);
@@ -35,7 +35,7 @@ export function formatLogTime(value: string, language: Language): string {
     }
 }
 
-/** Статус срока действия пароля для карточки результата. */
+/** Password expiration status for the result card. */
 export type ExpirationStatus =
     | { kind: 'notSet' }
     | { kind: 'expired'; daysAgo: number }

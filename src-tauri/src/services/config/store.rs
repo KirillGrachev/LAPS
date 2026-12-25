@@ -1,36 +1,37 @@
-//! Хранилище конфигурации: атомарная запись `config.json`.
+//! Configuration storage: atomic write of `config.json`.
 //!
-//! * `config.json` пишется атомарно (temp-файл + rename) - повреждение
-//!   невозможно даже при обрыве питания;
-//! * учётные данные в конфигурации НЕ хранятся вовсе: вход выполняется
-//!   при каждом запуске, пароль живёт только в памяти сессии процесса;
-//! * повреждённый конфиг не роняет приложение: делается резервная копия
-//!   `.corrupt` и используются значения по умолчанию.
+//! * `config.json` is written atomically (temp file + rename), so even
+//!   a power loss cannot corrupt it;
+//! * credentials are never stored in the config: login is performed on
+//!   every run, and the password lives only in the session process memory;
+//! * a corrupted config does not crash the app: a `.corrupt` backup is
+//!   made and default values are used.
 
 use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use tracing::{info, warn};
-use zeroize::Zeroizing;
+use zeroize::{Zeroize, Zeroizing};
 
 use crate::error::AppError;
 use crate::services::secure;
 
 use super::model::{AppConfig, SaveConfigRequest};
-use super::validate::validate_request;
+use super::validate::{validate_ldap_url, validate_request};
 
 const CONFIG_FILE: &str = "config.json";
 
 pub struct ConfigStore;
 
 impl ConfigStore {
-    /// Путь к `config.json` внутри папки данных приложения.
+    /// Path to `config.json` inside the application data folder.
     pub fn config_path(dir: &Path) -> PathBuf {
         dir.join(CONFIG_FILE)
     }
 
-    /// Загрузка конфигурации. Отсутствующий файл → значения по умолчанию,
-    /// повреждённый → бэкап `.corrupt` и значения по умолчанию.
+    /// Loads the configuration. Missing file -> default values;
+    /// corrupted file -> `.corrupt` backup and default values.
     pub fn load(dir: &Path) -> Result<AppConfig, AppError> {
         let path = Self::config_path(dir);
         let config = Self::load_from_disk(&path);
@@ -51,23 +52,48 @@ impl ConfigStore {
         };
         match serde_json::from_str::<AppConfig>(&content) {
             Ok(mut config) => {
-                // Безопасное значение по умолчанию: ldap:// всегда через
-                // StartTLS, даже если в старом конфиге флаг был выключен.
-                // Схема может быть записана в верхнем регистре - сравниваем
-                // без учёта регистра.
+                // Safe default: ldap:// always uses StartTLS, even if the
+                // flag was off in an old config. The scheme may be
+                // uppercase, so compare case-insensitively.
                 if config.ldap_url.to_ascii_lowercase().starts_with("ldap://") {
                     config.use_start_tls = true;
                 }
-                // Прозрачная миграция: старый plaintext-конфиг сразу
-                // перезаписываем зашифрованным, чтобы он не оставался открытым.
+                // Invalid ldap_url (legacy `user:pass@host`, query/fragment)
+                // is not used: the string is zeroized, the field cleared, and
+                // the rest of the config kept. The URL value is not logged -
+                // it may contain credentials.
+                let url_reset = if config.ldap_url.trim().is_empty() {
+                    false
+                } else {
+                    match validate_ldap_url(&config.ldap_url) {
+                        Ok(_) => false,
+                        Err(_) => {
+                            warn!("config.json содержит невалидный ldap_url, значение сброшено");
+                            config.ldap_url.zeroize();
+                            config.ldap_url.clear();
+                            true
+                        }
+                    }
+                };
+                // Transparent migration: an old plaintext config is
+                // immediately rewritten encrypted so it is not left open;
+                // a reset URL is rewritten via the same atomic path. A write
+                // error is logged and does not crash the app.
                 #[cfg(windows)]
-                if !was_encrypted {
+                if !was_encrypted || url_reset {
                     if let Err(error) = Self::write_atomic(path, &config) {
-                        warn!(%error, "не удалось зашифровать legacy config.json");
+                        warn!(%error, "не удалось перезаписать config.json");
                     }
                 }
                 #[cfg(not(windows))]
-                let _ = was_encrypted;
+                {
+                    let _ = was_encrypted;
+                    if url_reset {
+                        if let Err(error) = Self::write_atomic(path, &config) {
+                            warn!(%error, "не удалось перезаписать config.json");
+                        }
+                    }
+                }
                 config
             }
             Err(e) => {
@@ -79,8 +105,8 @@ impl ConfigStore {
         }
     }
 
-    /// Валидация и атомарное сохранение конфигурации.
-    /// Возвращает нормализованную сохранённую конфигурацию.
+    /// Validates and atomically saves the configuration.
+    /// Returns the normalized saved configuration.
     pub fn save(dir: &Path, request: SaveConfigRequest) -> Result<AppConfig, AppError> {
         let path = Self::config_path(dir);
         let request = validate_request(request)?;
@@ -112,10 +138,29 @@ impl ConfigStore {
         );
         let sealed = secure::seal_text(&json)?;
         let tmp = path.with_extension("json.tmp");
-        fs::write(&tmp, sealed)?;
-        fs::rename(&tmp, path)?;
-        info!("конфигурация сохранена");
-        Ok(())
+        let result = (|| -> Result<(), AppError> {
+            let mut file = fs::File::create(&tmp)?;
+            file.write_all(sealed.as_bytes())?;
+            // sync_all() before rename: data and metadata must reach disk,
+            // otherwise a power loss may leave an empty/incomplete file after
+            // the rename. Directory fsync is unavailable on Windows (File::open
+            // on a folder gives Access denied), so only the file is synced.
+            file.sync_all()?;
+            fs::rename(&tmp, path)?;
+            Ok(())
+        })();
+        match result {
+            Ok(()) => {
+                info!("конфигурация сохранена");
+                Ok(())
+            }
+            Err(e) => {
+                // On a write, sync or rename error, remove the temp file so
+                // no garbage is left in the data folder.
+                let _ = fs::remove_file(&tmp);
+                Err(e)
+            }
+        }
     }
 }
 
@@ -123,10 +168,31 @@ impl ConfigStore {
 mod tests {
     use super::*;
 
+    /// Unique test directory: removed on scope exit even if the test fails
+    /// with a panic (a manual `remove_dir_all` at the end of the test is
+    /// skipped on panic, and directories accumulate).
+    struct TestDir(PathBuf);
+
+    impl TestDir {
+        fn new(tag: &str) -> Self {
+            let dir =
+                std::env::temp_dir().join(format!("kmaruda-laps-{tag}-{}", std::process::id()));
+            let _ = fs::remove_dir_all(&dir);
+            fs::create_dir_all(&dir).expect("создать каталог теста");
+            Self(dir)
+        }
+    }
+
+    impl Drop for TestDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
     fn request() -> SaveConfigRequest {
         SaveConfigRequest {
-            theme: "dark".into(),
-            language: "ru".into(),
+            theme: crate::services::config::Theme::Dark,
+            language: crate::services::config::Language::Ru,
             ldap_url: "ldap://dc1.company.ru".into(),
             base_dn: "DC=company,DC=ru".into(),
             use_start_tls: false,
@@ -139,57 +205,49 @@ mod tests {
 
     #[test]
     fn saves_and_reloads_config_atomically() {
-        let dir = std::env::temp_dir().join(format!("kmaruda-laps-test-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
+        let td = TestDir::new("atomic");
+        let dir = &td.0;
 
-        let saved = ConfigStore::save(&dir, request()).expect("save");
+        let saved = ConfigStore::save(dir, request()).expect("save");
         assert_eq!(saved.ldap_url, "ldap://dc1.company.ru");
-        // ldap:// автоматически переводится на StartTLS.
+        // ldap:// is automatically switched to StartTLS.
         assert!(saved.use_start_tls);
 
         #[cfg(windows)]
         {
-            let raw = fs::read_to_string(ConfigStore::config_path(&dir)).expect("raw config");
+            let raw = fs::read_to_string(ConfigStore::config_path(dir)).expect("raw config");
             assert!(raw.starts_with(crate::services::secure::ENCRYPTED_PREFIX));
             assert!(!raw.contains("dc1.company.ru"));
             assert!(!raw.contains("DC=company"));
         }
 
-        let loaded = ConfigStore::load(&dir).expect("load");
-        assert_eq!(loaded.theme, "dark");
+        let loaded = ConfigStore::load(dir).expect("load");
+        assert_eq!(loaded.theme, crate::services::config::Theme::Dark);
         assert_eq!(loaded.base_dn, "DC=company,DC=ru");
-
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
-    /// Повторное сохранение перезаписывает существующий файл (атомарный
-    /// temp+rename), а не падает с «file exists».
+    /// Saving again overwrites the existing file (atomic temp+rename)
+    /// instead of failing with "file exists".
     fn overwrites_existing_config() {
-        let dir =
-            std::env::temp_dir().join(format!("kmaruda-laps-overwrite-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
+        let td = TestDir::new("overwrite");
+        let dir = &td.0;
 
-        ConfigStore::save(&dir, request()).expect("первое сохранение");
+        ConfigStore::save(dir, request()).expect("первое сохранение");
         let mut second = request();
         second.ldap_url = "ldaps://dc2.company.ru".into();
-        second.theme = "light".into();
-        ConfigStore::save(&dir, second).expect("перезапись");
+        second.theme = crate::services::config::Theme::Light;
+        ConfigStore::save(dir, second).expect("перезапись");
 
-        let loaded = ConfigStore::load(&dir).expect("load");
+        let loaded = ConfigStore::load(dir).expect("load");
         assert_eq!(loaded.ldap_url, "ldaps://dc2.company.ru");
-        assert_eq!(loaded.theme, "light");
-
-        let _ = fs::remove_dir_all(&dir);
+        assert_eq!(loaded.theme, crate::services::config::Theme::Light);
     }
 
     #[test]
     fn reads_legacy_plaintext_config() {
-        let dir = std::env::temp_dir().join(format!("kmaruda-laps-plain-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
+        let td = TestDir::new("plain");
+        let dir = &td.0;
 
         let legacy = AppConfig {
             ldap_url: "ldaps://dc1.company.ru".into(),
@@ -197,29 +255,152 @@ mod tests {
             ..AppConfig::default()
         };
         fs::write(
-            ConfigStore::config_path(&dir),
+            ConfigStore::config_path(dir),
             serde_json::to_string(&legacy).unwrap(),
         )
         .unwrap();
 
-        let loaded = ConfigStore::load(&dir).expect("load legacy");
+        let loaded = ConfigStore::load(dir).expect("load legacy");
         assert_eq!(loaded.ldap_url, "ldaps://dc1.company.ru");
         assert_eq!(loaded.base_dn, "DC=company,DC=ru");
-
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn corrupted_config_falls_back_to_defaults() {
-        let dir = std::env::temp_dir().join(format!("kmaruda-laps-corrupt-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
+        let td = TestDir::new("corrupt");
+        let dir = &td.0;
         fs::write(dir.join(CONFIG_FILE), "{ не json").unwrap();
 
-        let loaded = ConfigStore::load(&dir).expect("load");
+        let loaded = ConfigStore::load(dir).expect("load");
         assert_eq!(loaded, AppConfig::default());
         assert!(dir.join("config.json.corrupt").exists());
+    }
 
-        let _ = fs::remove_dir_all(&dir);
+    #[test]
+    /// write_atomic removes the temp file when rename fails: rename
+    /// (file -> directory) fails on Windows, so write_atomic returns
+    /// Err and must remove config.json.tmp.
+    fn write_atomic_cleans_temp_file_on_rename_failure() {
+        let td = TestDir::new("cleanup");
+        let dir = &td.0;
+        // config.json becomes a directory - rename(file -> dir) fails.
+        fs::create_dir(ConfigStore::config_path(dir)).unwrap();
+
+        let config = AppConfig {
+            ldap_url: "ldap://dc1.company.ru".into(),
+            ..AppConfig::default()
+        };
+        let result = ConfigStore::write_atomic(&ConfigStore::config_path(dir), &config);
+        assert!(result.is_err());
+        assert!(!ConfigStore::config_path(dir)
+            .join("config.json.tmp")
+            .exists());
+    }
+
+    #[test]
+    /// Legacy URL with credentials (`user:pass@host`) is not used:
+    /// ldap_url is zeroized, other settings are preserved, the file is
+    /// rewritten and no plaintext password remains in it.
+    fn legacy_credentials_url_reset_on_load() {
+        let td = TestDir::new("cred");
+        let dir = &td.0;
+
+        let legacy = AppConfig {
+            ldap_url: "ldap://user:pass@dc1".into(),
+            base_dn: "DC=company,DC=ru".into(),
+            audit_enabled: false,
+            clipboard_clear_seconds: 60,
+            ..AppConfig::default()
+        };
+        fs::write(
+            ConfigStore::config_path(dir),
+            serde_json::to_string(&legacy).unwrap(),
+        )
+        .unwrap();
+
+        let loaded = ConfigStore::load(dir).expect("load legacy with credentials");
+        assert!(loaded.ldap_url.is_empty());
+        assert_eq!(loaded.base_dn, "DC=company,DC=ru");
+        assert!(!loaded.audit_enabled);
+        assert_eq!(loaded.clipboard_clear_seconds, 60);
+
+        let raw = fs::read_to_string(ConfigStore::config_path(dir)).expect("raw config");
+        assert!(!raw.contains("user:pass"));
+        #[cfg(windows)]
+        assert!(raw.starts_with(crate::services::secure::ENCRYPTED_PREFIX));
+    }
+
+    #[test]
+    /// A valid URL is left untouched: saved as is, ldap://
+    /// automatically enables StartTLS.
+    fn valid_url_preserved_on_load() {
+        let td = TestDir::new("valid");
+        let dir = &td.0;
+
+        let legacy = AppConfig {
+            ldap_url: "ldap://dc1:389".into(),
+            base_dn: "DC=company,DC=ru".into(),
+            ..AppConfig::default()
+        };
+        fs::write(
+            ConfigStore::config_path(dir),
+            serde_json::to_string(&legacy).unwrap(),
+        )
+        .unwrap();
+
+        let loaded = ConfigStore::load(dir).expect("load");
+        assert_eq!(loaded.ldap_url, "ldap://dc1:389");
+        assert!(loaded.use_start_tls);
+        assert_eq!(loaded.base_dn, "DC=company,DC=ru");
+    }
+
+    #[test]
+    /// A reset URL rewrites the file even if it was already encrypted:
+    /// the old string is gone from the file, and on Windows the file is
+    /// encrypted again.
+    fn reset_url_rewrites_file() {
+        let td = TestDir::new("rewrite");
+        let dir = &td.0;
+
+        let config = AppConfig {
+            ldap_url: "ldap://user:pass@dc1".into(),
+            ..AppConfig::default()
+        };
+        let sealed = crate::services::secure::seal_text(&serde_json::to_string(&config).unwrap())
+            .expect("seal");
+        fs::write(ConfigStore::config_path(dir), sealed).unwrap();
+
+        let loaded = ConfigStore::load(dir).expect("load");
+        assert!(loaded.ldap_url.is_empty());
+
+        let raw = fs::read_to_string(ConfigStore::config_path(dir)).expect("raw config");
+        assert!(!raw.contains("user:pass"));
+        assert!(!raw.contains("ldap://user:pass@dc1"));
+        #[cfg(windows)]
+        assert!(raw.starts_with(crate::services::secure::ENCRYPTED_PREFIX));
+    }
+
+    #[test]
+    /// A whitespace-only URL is not reset: trim().is_empty() short-circuits
+    /// the branch, and ensure_connection_config rejects such a value on
+    /// connect.
+    fn whitespace_url_not_reset_on_load() {
+        let td = TestDir::new("whitespace");
+        let dir = &td.0;
+
+        let legacy = AppConfig {
+            ldap_url: "   ".into(),
+            base_dn: "DC=company,DC=ru".into(),
+            ..AppConfig::default()
+        };
+        fs::write(
+            ConfigStore::config_path(dir),
+            serde_json::to_string(&legacy).unwrap(),
+        )
+        .unwrap();
+
+        let loaded = ConfigStore::load(dir).expect("load legacy");
+        assert_eq!(loaded.ldap_url, "   ");
+        assert_eq!(loaded.base_dn, "DC=company,DC=ru");
     }
 }

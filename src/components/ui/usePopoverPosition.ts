@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useLayoutEffect, useState } from 'react';
 import type { RefObject } from 'react';
 
 export interface PopoverStyle {
@@ -6,20 +6,19 @@ export interface PopoverStyle {
     left: number;
     top: number;
     width: number;
-    /** Высота, в которую попап обязан уложиться; содержимое скроллится. */
+    /** Height the popover must fit within; content scrolls. */
     maxHeight: number;
 }
 
 /**
- * Позиционирование попапов (календарь, списки) как у нативных контролов:
- * `position: fixed` в координатах viewport с клампом по краям окна и
- * флипом вверх, когда снизу не хватает места. Попап рендерится через
- * portal вне скролл-контейнеров, поэтому не растягивает страницу и не
- * вылезает за пределы окна - поведение, отличающее приложение от веба.
+ * Native-like popover positioning: `position: fixed` in viewport coordinates,
+ * clamped to window edges, flipping upward when there is no room below.
+ * Rendered through a portal outside scroll containers, so it neither stretches
+ * the page nor overflows the window.
  *
- * `width = 0` - растянуть попап по ширине якоря (списки).
+ * `width = 0` means stretch to the anchor width (lists).
  *
- * Дрифт при скролле/ресайзе недопустим: попап закрывается.
+ * Drift on scroll/resize is unacceptable: the popover closes instead.
  */
 export function usePopoverPosition(
     anchorRef: RefObject<HTMLElement | null>,
@@ -30,7 +29,9 @@ export function usePopoverPosition(
 ): PopoverStyle | null {
     const [style, setStyle] = useState<PopoverStyle | null>(null);
 
-    useEffect(() => {
+    // useLayoutEffect computes the first position before paint; otherwise the
+    // popover flashes at the wrong position on the first frame.
+    useLayoutEffect(() => {
         if (!open) {
             setStyle(null);
             return;
@@ -58,8 +59,8 @@ export function usePopoverPosition(
             } else if (height <= availableAbove) {
                 top = above;
             } else {
-                // Не помещается ни снизу, ни сверху: прижимаем к верху окна и
-                // ограничиваем высоту, чтобы список скроллился, а не уходил за край.
+                // Fits neither below nor above: pin to the top and cap the
+                // height so the list scrolls instead of overflowing the edge.
                 top = margin;
                 maxHeight = Math.max(120, vh - margin * 2);
             }
@@ -68,9 +69,19 @@ export function usePopoverPosition(
         };
         compute();
 
-        // При изменении окна не закрываем поповер, а пересчитываем позицию:
-        // иначе открытый список исчезает до повторного открытия. Resize может
-        // породить scroll-событие от пересчёта layout — его игнорируем.
+        // Recompute on anchor resize: an expanded list changes dimensions, so
+        // edge clamps must be recalculated. Guard covers jsdom tests without
+        // ResizeObserver.
+        let observer: ResizeObserver | null = null;
+        const anchor = anchorRef.current;
+        if (typeof ResizeObserver === 'function' && anchor) {
+            observer = new ResizeObserver(() => compute());
+            observer.observe(anchor);
+        }
+
+        // On window resize, recompute position instead of closing, so an open
+        // list doesn't vanish before being reopened. Resize may trigger a
+        // scroll event from layout reflow — ignore it.
         let suppressScrollCloseUntil = 0;
         const onResize = () => {
             suppressScrollCloseUntil = performance.now() + 250;
@@ -86,6 +97,7 @@ export function usePopoverPosition(
         return () => {
             window.removeEventListener('resize', onResize);
             document.removeEventListener('scroll', close, true);
+            observer?.disconnect();
         };
     }, [open, anchorRef, width, height, margin]);
 
