@@ -1,4 +1,5 @@
 use super::*;
+#[cfg(windows)]
 use std::io::Read;
 
 fn temp_dir(tag: &str) -> PathBuf {
