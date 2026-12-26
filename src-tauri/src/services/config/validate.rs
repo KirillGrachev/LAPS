@@ -177,10 +177,33 @@ mod tests {
 
         let language: Language = serde_json::from_str(r#""EN" "#).expect("language");
         assert_eq!(language, Language::En);
-        let language: Language = serde_json::from_str(r#""de" "#).expect("language");
-        assert_eq!(language, Language::Ru);
+        let language: Language = serde_json::from_str(r#"" de " "#).expect("language");
+        assert_eq!(language, Language::De);
         let language: Language = serde_json::from_str(r#""en" "#).expect("language");
         assert_eq!(language, Language::En);
+        let language: Language = serde_json::from_str(r#"" RU " "#).expect("language");
+        assert_eq!(language, Language::Ru);
+        // Unknown code falls back to Russian.
+        let language: Language = serde_json::from_str(r#""xx" "#).expect("language");
+        assert_eq!(language, Language::Ru);
+    }
+
+    #[test]
+    fn serializes_language_codes_roundtrip() {
+        // Every supported code must survive serialize -> deserialize, so the
+        // `camelCase` rename yields exactly the lowercase ISO 639-1 code.
+        use crate::services::config::Language;
+        let codes = [
+            "az", "be", "bg", "cs", "da", "de", "el", "en", "es", "et", "fi", "fr", "ga", "hr",
+            "hu", "hy", "it", "ka", "kk", "ky", "lt", "lv", "mt", "nl", "pl", "pt", "ro", "ru",
+            "sk", "sl", "sv", "tg", "tk", "uk", "uz",
+        ];
+        for code in codes {
+            let language: Language =
+                serde_json::from_str(&format!("\"{code}\"")).expect("language");
+            let serialized = serde_json::to_string(&language).expect("serialize");
+            assert_eq!(serialized, format!("\"{code}\""), "roundtrip for {code}");
+        }
     }
 
     #[test]

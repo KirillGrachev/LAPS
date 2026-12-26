@@ -58,15 +58,30 @@ npm run tauri build
 Output:
 
 ```
-src-tauri/target/release/bundle/nsis/KMAruda LAPS_2.3.1_x64-setup.exe
-src-tauri/target/release/bundle/msi/KMAruda LAPS_2.3.1_x64_ru-RU.msi
+src-tauri/target/release/bundle/nsis/KMAruda.LAPS_X.Y.Z_x64-setup.exe
+src-tauri/target/release/bundle/msi/KMAruda.LAPS_X.Y.Z_x64_ru-RU.msi
 ```
+
+Tauri produces 24 MSI locales and a 29-language NSIS setup. The complete
+release adds the remaining installers:
+
+```powershell
+pwsh -NoProfile -File scripts/build-custom-msis.ps1
+pwsh -NoProfile -File scripts/build-custom-nsis.ps1
+```
+
+`build-custom-msis.ps1` builds az-AZ, be-BY, ga-IE, hy-AM, ka-GE, kk-KZ, ky-KG,
+mt-MT, tg-TJ, tk-TM and uz-UZ from the committed WXL files, then copies the
+English MSI to `KMAruda.LAPS_X.Y.Z_x64_unified.msi`. The unified MSI contains
+all 35 application languages with an English installer UI.
+`build-custom-nsis.ps1` adds Azerbaijani, Kazakh, Kyrgyz, Maltese, Tajik and
+Turkmen to the generated 29-language NSIS setup and recompiles it.
 
 The MSI is built by WiX 3.14. On a workstation whose `%TEMP%` contains
 non-ASCII characters, `light.exe` can fail with `LGHT0001` /
-`0x8007007B` while creating the cabinet; point `TEMP` and `TMP` to an ASCII
-directory (for example `C:\Temp`) for the build. GitHub runners use ASCII
-paths, so CI is not affected.
+`0x8007007B` while creating the cabinet. The custom MSI script sets `TEMP` and
+`TMP` to an ASCII target directory; keep `C:\Temp` available for manual runs.
+GitHub runners use ASCII paths, so CI is not affected.
 
 The NSIS package uses the branded header/sidebar images from
 `src-tauri/installer/`, offers per-user and per-machine installs, includes the
@@ -108,8 +123,9 @@ SHA-256; add the signing step there once a certificate is available.
 
 The `Rust backend (Windows)` job builds the NSIS installer on every push and
 pull request and uploads it as the `kmaruda-laps-nsis` artifact. The tag-driven
-`Release` workflow attaches the installer and a `.sha256` file to the GitHub
-release.
+`Release` workflow builds the custom installer languages, attaches all 35
+per-language MSIs, the unified MSI, the NSIS setup and
+`SHA256SUMS-windows-x64.txt` to the GitHub release.
 
 ## Repository hygiene
 

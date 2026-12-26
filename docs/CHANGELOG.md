@@ -6,8 +6,28 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- All 35 application languages now have per-language MSI installers: 24 are
+  produced by Tauri/WiX and 11 use committed full WXL translations. The existing
+  per-language MSIs are preserved.
+- A unified MSI (`..._x64_unified.msi`) contains all 35 application languages
+  with an English installer UI for deployments that do not need 35 separate
+  files.
+- The NSIS setup now includes all 35 installer languages: the 29 standard Tauri
+  languages plus Azerbaijani, Kazakh, Kyrgyz, Maltese, Tajik and Turkmen.
+
+### Changed
+
+- The interface language selector now offers all 35 supported languages with
+  their native names instead of only Russian and English.
+
 ### Fixed
 
+- The NSIS template was rebased on Tauri CLI 2.13.1. The CompanyName version
+  resource is preserved, the maintenance header uses the correct language key,
+  and the localized WebView2 and previous-version messages receive the expected
+  variables.
 - The desktop window appears smoothly without a white flash: it starts hidden
   and the frontend flips the reveal class after hydration, so the first paint
   fades in on the themed background (bounded fallback when the frontend never

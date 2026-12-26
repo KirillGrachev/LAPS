@@ -7,9 +7,11 @@
  * must be reflected here.
  */
 
+import type { Language } from './i18n/languages';
+
 export type Theme = 'light' | 'dark' | 'system';
 
-export type Language = 'ru' | 'en';
+export type { Language };
 
 /** App configuration (response of `load_config` / `save_config`). */
 export interface AppConfig {

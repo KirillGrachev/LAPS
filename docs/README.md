@@ -64,7 +64,8 @@ by generating PowerShell scripts, which tripped SIEM rules, needed the
 - One-click diagnostics bundle: configuration, window state, application log
   and audit journal, opened in Explorer for support.
 - Application log (`logs\app.log.YYYY-MM-DD`) rotated daily next to the audit journal.
-- Russian and English interface, light/dark/system themes, Montserrat typography.
+- 35 interface languages with native names, light/dark/system themes, Montserrat
+  typography.
 
 ## Requirements
 
@@ -84,11 +85,12 @@ See [COMPATIBILITY.md](COMPATIBILITY.md) for the full matrix.
 ## Install
 
 Download the NSIS installer from
-[Releases](https://github.com/KirillGrachev/LAPS/releases/latest) and run it.
-Enterprise deployment can use the MSI from the same release, and the portable
-ZIP runs without installation. The installer bundles the WebView2 bootstrapper
-and does not contain any PowerShell or `.ps1` payload; the only NSIS hook closes
-a running instance before an upgrade.
+[Releases](https://github.com/KirillGrachev/LAPS/releases/latest) and run it;
+the installer UI includes all 35 languages. Enterprise deployment can use one
+of the 35 per-language MSIs or the unified MSI from the same release, and the
+portable ZIP runs without installation. The installer bundles the WebView2
+bootstrapper and does not contain any PowerShell or `.ps1` payload; the only
+NSIS hook closes a running instance before an upgrade.
 
 Data lives in `%APPDATA%\KMAruda LAPS`: `config.json` and `window.json` in the
 root, the application and audit journals in `logs\`. The WebView profile and

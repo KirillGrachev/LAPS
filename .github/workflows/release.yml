@@ -91,9 +91,13 @@ jobs:
           releaseBody: |
             ## Install
 
-            Normal users: use `KMAruda.LAPS___VERSION___x64-setup.exe`. The
-            `KMAruda.LAPS___VERSION___x64_ru-RU.msi` is the MSI payload for
-            enterprise deployment. The
+            Normal users: use `KMAruda.LAPS___VERSION___x64-setup.exe`. The NSIS
+            installer includes all 35 application languages.
+
+            Enterprise deployment: one MSI per language
+            (`KMAruda.LAPS___VERSION___x64_<language>.msi`) is provided. The
+            `KMAruda.LAPS___VERSION___x64_unified.msi` contains all 35 application
+            languages with an English installer UI. The
             `KMAruda.LAPS___VERSION___windows-x64_portable.zip` runs without
             installation. The WebView2 bootstrapper is embedded in the installer.
 
@@ -103,6 +107,11 @@ jobs:
           releaseDraft: true
           prerelease: false
           args: --bundles msi,nsis
+      - name: Build custom installer language bundles
+        shell: pwsh
+        run: |
+          pwsh -NoProfile -File scripts/build-custom-msis.ps1
+          pwsh -NoProfile -File scripts/build-custom-nsis.ps1
       - name: Package portable, symbols, checksums and publish
         shell: pwsh
         run: |
@@ -113,10 +122,36 @@ jobs:
           $symbols = "KMAruda.LAPS_${version}_windows-x64_symbols.zip"
           $checksums = "SHA256SUMS-windows-x64.txt"
 
+          function Get-ReleaseAssetName([string]$Name) {
+            return ($Name.Trim() -replace '[^a-zA-Z0-9_-]', '.' -replace '\.\.', '.')
+          }
+
           $setup = Get-ChildItem "$bundle/nsis/*.exe" | Select-Object -First 1
-          $msi = Get-ChildItem "$bundle/msi/*.msi" | Select-Object -First 1
+          $msis = @(Get-ChildItem "$bundle/msi/*.msi" | Sort-Object Name)
           if (-not $setup) { throw 'NSIS installer was not produced' }
-          if (-not $msi) { throw 'MSI installer was not produced' }
+          if (-not $msis) { throw 'MSI installers were not produced' }
+
+          # GitHub release assets use the tauri-action normalization: every
+          # character outside [A-Za-z0-9_-] becomes a dot. Apply it locally so
+          # checksum file names match the uploaded asset names.
+          foreach ($file in @($setup) + $msis) {
+            $assetName = Get-ReleaseAssetName $file.Name
+            if ($assetName -ne $file.Name) {
+              Rename-Item -Path $file.FullName -NewName $assetName
+            }
+          }
+          $setup = Get-ChildItem "$bundle/nsis/*.exe" | Select-Object -First 1
+          $msis = @(Get-ChildItem "$bundle/msi/*.msi" | Sort-Object Name)
+          if (-not $setup) { throw 'NSIS installer was not produced' }
+          if (-not $msis) { throw 'MSI installers were not produced' }
+          $perLanguageMsis = @($msis | Where-Object { $_.Name -notmatch '_unified\.msi$' })
+          $unifiedMsis = @($msis | Where-Object { $_.Name -match '_unified\.msi$' })
+          if ($perLanguageMsis.Count -ne 35) {
+            throw "Expected 35 per-language MSIs, got $($perLanguageMsis.Count)"
+          }
+          if ($unifiedMsis.Count -ne 1) {
+            throw "Expected one unified MSI, got $($unifiedMsis.Count)"
+          }
 
           Copy-Item "src-tauri/target/release/kmaruda-laps.exe" "KMAruda LAPS.exe" -Force
           Compress-Archive -Path "KMAruda LAPS.exe" -DestinationPath $portable -Force
@@ -128,7 +163,9 @@ jobs:
             $symbols = $null
           }
 
-          $files = @($setup.FullName, $msi.FullName, (Join-Path (Get-Location) $portable))
+          $files = @($setup.FullName)
+          $files += $msis.FullName
+          $files += (Join-Path (Get-Location) $portable)
           if ($symbols) { $files += (Join-Path (Get-Location) $symbols) }
           $lines = foreach ($file in $files) {
             if (-not (Test-Path $file)) { throw "missing release artifact: $file" }
@@ -141,14 +178,16 @@ jobs:
             $signature = Get-AuthenticodeSignature $file
             Write-Output "artifact: $(Split-Path $file -Leaf); signature: $($signature.Status)"
           }
-          if ((Get-Content $checksums).Count -lt 3) {
+          if ((Get-Content $checksums).Count -ne $files.Count) {
             throw "checksum file is incomplete: $checksums"
           }
 
-          gh release upload $release $portable $checksums --clobber
-          if ($symbols) {
-            gh release upload $release $symbols --clobber
-          }
+          $upload = @($setup.FullName)
+          $upload += $msis.FullName
+          $upload += (Join-Path (Get-Location) $portable)
+          $upload += (Join-Path (Get-Location) $checksums)
+          if ($symbols) { $upload += (Join-Path (Get-Location) $symbols) }
+          gh release upload $release $upload --clobber
           if (Test-Path "artifacts/sbom/npm.cdx.json") {
             gh release upload $release "artifacts/sbom/npm.cdx.json" --clobber
           }

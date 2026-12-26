@@ -11,10 +11,10 @@ import {
     startOfMonth,
     startOfWeek,
 } from 'date-fns';
-import { ru as localeRU, enUS as localeEN } from 'date-fns/locale';
+
 import { Calendar, ChevronLeft, ChevronRight } from './icons';
 import { useTranslation } from '../../i18n/index.tsx';
-import { formatDateTime } from '../../lib/format';
+import { formatDateTime, monthLabel, weekdayLabel } from '../../lib/format';
 import { Button } from './Button';
 import { usePopoverPosition } from './usePopoverPosition';
 
@@ -56,7 +56,6 @@ export function DateTimePicker({
     applying = false,
 }: DateTimePickerProps) {
     const { t, language } = useTranslation();
-    const locale = language === 'ru' ? localeRU : localeEN;
 
     const parsed = useMemo(() => {
         const date = parseISO(value);
@@ -97,10 +96,7 @@ export function DateTimePicker({
         return eachDayOfInterval({ start, end });
     }, [month]);
 
-    const weekdayLabels = useMemo(
-        () => days.slice(0, 7).map((day) => format(day, 'EEEEE', { locale })),
-        [days, locale],
-    );
+    const weekdayLabels = useMemo(() => days.slice(0, 7).map((day) => weekdayLabel(language, day)), [days, language]);
 
     const commitDate = (day: Date) => {
         onChange(toLocalValue(day, hours, minutes));
@@ -166,7 +162,7 @@ export function DateTimePicker({
                                 <ChevronLeft size={15} />
                             </button>
                             <span className="text-ui-label font-black text-foreground uppercase tracking-tight">
-                                {format(month, 'LLLL yyyy', { locale })}
+                                {monthLabel(language, month)}
                             </span>
                             <button
                                 type="button"
