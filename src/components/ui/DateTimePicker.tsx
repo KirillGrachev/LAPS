@@ -1,10 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
+    addDays,
     addMonths,
     eachDayOfInterval,
-    endOfMonth,
-    endOfWeek,
     format,
     isSameDay,
     isSameMonth,
@@ -92,7 +91,9 @@ export function DateTimePicker({
 
     const days = useMemo(() => {
         const start = startOfWeek(startOfMonth(month), { weekStartsOn: 1 });
-        const end = endOfWeek(endOfMonth(month), { weekStartsOn: 1 });
+        // Always six week rows (42 days): a five-week month would shrink the
+        // grid and make the time section and apply button jump on month change.
+        const end = addDays(start, 41);
         return eachDayOfInterval({ start, end });
     }, [month]);
 
