@@ -8,16 +8,27 @@
  */
 import { tauriInvoke } from './ipc';
 
+/** Flip the CSS reveal class so the hidden window fades in on first paint. */
+function revealRoot() {
+    document.body.classList.add('app-revealed');
+}
+
 export const system = {
     isTauri: () => typeof window !== 'undefined' && Boolean(window.__TAURI_INTERNALS__ || window.__TAURI__),
 
     /** Show the main window (called by the frontend after hydration). */
     showMainWindow: async () => {
-        if (!system.isTauri()) return;
+        if (!system.isTauri()) {
+            revealRoot();
+            return;
+        }
         try {
             const { getCurrentWindow } = await import('@tauri-apps/api/window');
             const win = getCurrentWindow();
             await win.show();
+            // Reveal only after show() resolves so the fade is actually
+            // painted while the window is visible.
+            revealRoot();
             await win.setFocus();
         } catch (e) {
             console.warn('Window show failed', e);

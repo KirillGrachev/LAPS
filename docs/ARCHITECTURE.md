@@ -116,7 +116,11 @@ duplicate audit record.
 
 Window size, position and maximized state are stored by `window_state.rs` and
 restored before the window is shown. A position that no longer intersects any
-available monitor is ignored and the window is centered.
+available monitor is ignored and the window is centered. The window starts
+hidden (`visible: false`) and is shown by the frontend after hydration; the
+first paint fades in via a CSS reveal class flipped right after `show()`. If
+the frontend never signals readiness, a 6-second failsafe in `lib.rs` force-shows
+the window and reveals it directly so it is never left blank.
 
 ### Audit (`services/audit.rs`)
 

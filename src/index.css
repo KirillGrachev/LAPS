@@ -127,10 +127,22 @@ body {
     -webkit-user-select: none;
 }
 
+/*
+ * Startup reveal: the window starts hidden (visible: false) and the frontend
+ * adds .app-revealed after hydration, so the first paint fades in on the
+ * themed background instead of flashing. prefers-reduced-motion zeroes the
+ * transition duration globally, making the reveal instant.
+ */
 #root {
     width: 100%;
     height: 100%;
     background-color: var(--background);
+    opacity: 0;
+    transition: opacity var(--motion-slow) var(--motion-ease);
+}
+
+body.app-revealed #root {
+    opacity: 1;
 }
 
 /*
