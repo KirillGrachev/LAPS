@@ -34,17 +34,20 @@ The Cargo lockfile records the crate version too; run
    ```
 
 6. The `Release` workflow verifies the tag against the version, generates the
-   CycloneDX SBOM, builds the MSI and NSIS installers, packages the portable
-   build and the PDB symbols, writes `SHA256SUMS-windows-x64.txt` and publishes
-   the notes from `docs/release-notes/vX.Y.Z.md`.
+   CycloneDX SBOM, builds the per-language MSI installers, the unified MSI and
+   the 35-language NSIS installer, packages the portable build and the PDB
+   symbols, writes `SHA256SUMS-windows-x64.txt` (one line per artifact,
+   including every MSI) and publishes the notes from
+   `docs/release-notes/vX.Y.Z.md`.
 7. Verify the release assets, the checksum and the release notes.
 
 ## Release assets
 
 | Asset | Contents |
 | --- | --- |
-| `KMAruda.LAPS_X.Y.Z_x64-setup.exe` | NSIS installer, per-user or per-machine, WebView2 bootstrapper |
-| `KMAruda.LAPS_X.Y.Z_x64_ru-RU.msi` | MSI payload for enterprise deployment |
+| `KMAruda.LAPS_X.Y.Z_x64-setup.exe` | NSIS installer, 35 installer languages, per-user or per-machine, WebView2 bootstrapper |
+| `KMAruda.LAPS_X.Y.Z_x64_<language>.msi` | MSI payload for enterprise deployment, one file per app language (35 total) |
+| `KMAruda.LAPS_X.Y.Z_x64_unified.msi` | One MSI with all 35 app languages; installer UI is English |
 | `KMAruda.LAPS_X.Y.Z_windows-x64_portable.zip` | The executable without an installer |
 | `KMAruda.LAPS_X.Y.Z_windows-x64_symbols.zip` | PDB symbols for crash analysis |
 | `npm.cdx.json` | CycloneDX SBOM of the npm dependencies |
@@ -52,6 +55,27 @@ The Cargo lockfile records the crate version too; run
 
 The portable build still needs the WebView2 Runtime, which current Windows
 provides; it does not carry the bootstrapper.
+
+The 35 per-language MSIs use the same 35 language codes as the application.
+Tauri/WiX produces 24 of them directly: bg-BG, cs-CZ, da-DK, de-DE, el-GR,
+en-US, es-ES, et-EE, fi-FI, fr-FR, hr-HR, hu-HU, it-IT, lt-LT, lv-LV, nl-NL,
+pl-PL, pt-PT, ro-RO, ru-RU, sk-SK, sl-SI, sv-SE and uk-UA. The remaining 11
+(az-AZ, be-BY, ga-IE, hy-AM, ka-GE, kk-KZ, ky-KG, mt-MT, tg-TJ, tk-TM and
+uz-UZ) are built by `scripts/build-custom-msis.ps1` from the Tauri-generated
+WiX object and the committed full WXL sources in
+`src-tauri/installer/wixui/`. `ky-KG`, `tk-TM` and `uz-UZ` suppress WiX ICE24
+because their valid LCIDs are rejected by that validation rule.
+
+The unified MSI is the Tauri `en-US` MSI copied to the `_unified` name. Its
+application payload contains all 35 application languages; only the installer
+UI itself is English. Because it is a byte-for-byte copy of the `en-US` MSI,
+both files intentionally share the same SHA-256 hash in the checksum file.
+
+The NSIS installer uses the 29 standard Tauri languages plus six committed
+custom languages (Azerbaijani, Kazakh, Kyrgyz, Maltese, Tajik and Turkmen).
+`scripts/build-custom-nsis.ps1` installs the custom MUI and language files,
+patches the Tauri-generated `installer.nsi` to add the six languages, and
+recompiles the setup executable with the same versioned file name.
 
 ## Signing
 

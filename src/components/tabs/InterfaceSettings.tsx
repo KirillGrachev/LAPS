@@ -1,5 +1,7 @@
 import { Monitor, Moon, Sun } from '../ui/icons';
+import { Select } from '../ui/Select';
 import { useTranslation } from '../../i18n/index.tsx';
+import { LANGUAGES } from '../../i18n/languages';
 import type { Language, Theme } from '../../types';
 
 interface InterfaceSettingsProps {
@@ -14,6 +16,8 @@ const THEME_OPTIONS: { value: Theme; icon: typeof Sun }[] = [
     { value: 'dark', icon: Moon },
     { value: 'system', icon: Monitor },
 ];
+
+const LANGUAGE_OPTIONS = LANGUAGES.map(({ code, nativeName }) => ({ value: code, label: nativeName }));
 
 export function InterfaceSettings({ theme, language, onTheme, onLanguage }: InterfaceSettingsProps) {
     const { t } = useTranslation();
@@ -53,28 +57,13 @@ export function InterfaceSettings({ theme, language, onTheme, onLanguage }: Inte
                 <span className="text-ui-label font-black text-muted-foreground uppercase tracking-tight">
                     {t('settings.interface.languageLabel')}
                 </span>
-                <div
-                    className="bg-input rounded-2xl p-1.5 flex w-full"
-                    role="radiogroup"
-                    aria-label={t('settings.interface.languageLabel')}
-                >
-                    {(['ru', 'en'] as const).map((code) => (
-                        <button
-                            key={code}
-                            type="button"
-                            role="radio"
-                            aria-checked={language === code}
-                            onClick={() => onLanguage(code)}
-                            className={`flex-1 mx-0.5 flex items-center justify-center py-2.5 rounded-xl text-ui-base font-bold transition-colors outline-none ${
-                                language === code
-                                    ? 'bg-primary text-primary-foreground shadow-sm'
-                                    : 'text-foreground/70 hover:text-foreground hover:bg-black/5 dark:hover:bg-white/10'
-                            }`}
-                        >
-                            {t(`settings.interface.${code}`)}
-                        </button>
-                    ))}
-                </div>
+                <Select
+                    id="interfaceLanguage"
+                    value={language}
+                    options={LANGUAGE_OPTIONS}
+                    onChange={onLanguage}
+                    ariaLabel={t('settings.interface.languageLabel')}
+                />
             </div>
         </div>
     );

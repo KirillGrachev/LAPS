@@ -1,0 +1,9 @@
+﻿<?xml version="1.0" encoding="UTF-8"?>
+<WixLocalization Culture="kk-KZ" Codepage="65001" xmlns="http://schemas.microsoft.com/wix/2006/localization">
+  <String Id="TauriLanguage">1087</String>
+  <String Id="TauriCodepage">1251</String>
+  <String Id="LaunchApp">KMAruda LAPS қосымшасын іске қосу</String>
+  <String Id="DowngradeErrorMessage">KMAruda LAPS нұсқасының жаңа түрі орнатылған.</String>
+  <String Id="PathEnvVarFeature">KMAruda LAPS орындалатын файлының орнату орнын жүйенің PATH ортасы айнымалысына қосу. Бұл KMAruda LAPS орындалатын файлының кез келген орыннан шақыруға мүмкіндік береді.</String>
+  <String Id="InstallAppFeature">KMAruda LAPS орнатылады.</String>
+</WixLocalization>

@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { expirationStatus, formatDateTime, formatLogTime } from '../format';
+import { LANGUAGES, type Language } from '../../i18n/languages';
+import { dateLocale, expirationStatus, formatDateTime, formatLogTime, monthLabel, weekdayLabel } from '../format';
+
+/** Languages without a date-fns locale; labels come from Intl. */
+const INTL_ONLY: readonly Language[] = ['ga', 'ky', 'tg', 'tk'];
+const SAMPLE_DATE = new Date(2026, 9, 5);
 
 /**
  * Dates without offset are treated as local by `parseISO` — tests do not
@@ -58,5 +63,74 @@ describe('formatLogTime', () => {
 
     it('passes broken values through', () => {
         expect(formatLogTime('не дата', 'ru')).toBe('не дата');
+    });
+});
+
+describe('dateLocale', () => {
+    it('resolves a date-fns locale for the 31 covered languages', () => {
+        for (const { code } of LANGUAGES) {
+            if (INTL_ONLY.includes(code)) continue;
+            expect(dateLocale(code), code).toBeDefined();
+        }
+    });
+
+    it('returns undefined for ga/ky/tg/tk so labels fall back to Intl', () => {
+        for (const code of INTL_ONLY) {
+            expect(dateLocale(code), code).toBeUndefined();
+        }
+    });
+});
+
+describe('monthLabel', () => {
+    it('produces a localized month with year for every language', () => {
+        for (const { code } of LANGUAGES) {
+            const label = monthLabel(code, SAMPLE_DATE);
+            expect(label, code).toBeTruthy();
+            expect(label, code).toContain('2026');
+        }
+    });
+
+    it('does not silently fall back to English for Intl-only languages', () => {
+        const english = monthLabel('en', SAMPLE_DATE);
+        for (const code of INTL_ONLY) {
+            expect(monthLabel(code, SAMPLE_DATE), code).not.toBe(english);
+        }
+    });
+
+    it('localizes month names for date-fns languages', () => {
+        // date-fns emits standalone month names in lowercase for ru; the picker
+        // header applies CSS `uppercase`, so the source casing is preserved.
+        expect(monthLabel('de', SAMPLE_DATE)).not.toBe(monthLabel('en', SAMPLE_DATE));
+        expect(monthLabel('ru', SAMPLE_DATE)).toBe('октябрь 2026');
+    });
+});
+
+describe('weekdayLabel', () => {
+    it('produces a narrow label for every day of the sample week', () => {
+        for (const { code } of LANGUAGES) {
+            const labels = Array.from({ length: 7 }, (_, i) => weekdayLabel(code, new Date(2026, 9, 5 + i)));
+            for (const label of labels) {
+                expect(label).toBeTruthy();
+            }
+        }
+    });
+
+    it('differs from English narrow labels for at least one Intl-only language', () => {
+        const englishLabels = Array.from({ length: 7 }, (_, i) => weekdayLabel('en', new Date(2026, 9, 5 + i)));
+        for (const code of INTL_ONLY) {
+            const labels = Array.from({ length: 7 }, (_, i) => weekdayLabel(code, new Date(2026, 9, 5 + i)));
+            expect(
+                labels.some((label, i) => label !== englishLabels[i]),
+                code,
+            ).toBe(true);
+        }
+    });
+});
+
+describe('numeric formats stay locale-independent', () => {
+    it('keeps dd.MM.yyyy HH:mm regardless of language', () => {
+        for (const code of ['ru', 'en', 'ga', 'tk'] as Language[]) {
+            expect(formatDateTime('2026-10-07T12:00:00', code)).toBe('07.10.2026 12:00');
+        }
     });
 });

@@ -5,7 +5,7 @@
 | Layer | Scope | Command |
 | --- | --- | --- |
 | Rust domain | FILETIME conversion, attribute parsing, envelope variants, query building, escaping, expiration rules, audit parsing and rotation, error codes | `cargo test --manifest-path src-tauri/Cargo.toml --locked` |
-| Frontend | IPC routing, validation, formatting, locale parity, version consistency, UI primitives, mock IPC | `npm test` |
+| Frontend | IPC routing, validation, formatting, locale parity, installer language assets, version consistency, UI primitives, mock IPC | `npm test` |
 | E2E | mocked browser flow: test-mode sign-in, search, password reveal, audit tab | `npm run e2e` (Windows, Microsoft Edge) |
 | Static | rustfmt, clippy `-D warnings`, ESLint, `tsc --noEmit`, Prettier | see below |
 | Policy | no PowerShell, no shell plugin, no shell-allow capability | CI `Policy` job |
@@ -66,7 +66,9 @@ delegated account:
 9. Sign-out: the card and clipboard are cleared; a command without a session
    returns `NOT_AUTHENTICATED`.
 10. Installer: install per-user and per-machine, upgrade over a running
-    instance, uninstall, and verify no PowerShell payload is present.
+    instance, uninstall, and verify no PowerShell payload is present. Check the
+    35-language NSIS language selector, all 35 per-language MSIs and the
+    unified MSI (all 35 app languages, English installer UI).
 
 ## What unit tests do not cover
 

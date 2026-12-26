@@ -20,13 +20,46 @@ pub enum Theme {
 
 /// UI language.
 ///
-/// Serialization produces `ru` / `en` strings (`camelCase`); deserialization
-/// normalizes the string (trim + lowercase, unknown -> `Ru`).
+/// Serialization produces the lowercase ISO 639-1 code (`ru`, `en`, ...);
+/// deserialization normalizes the string (trim + lowercase, unknown -> `Ru`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Language {
-    Ru,
+    Az,
+    Be,
+    Bg,
+    Cs,
+    Da,
+    De,
+    El,
     En,
+    Es,
+    Et,
+    Fi,
+    Fr,
+    Ga,
+    Hr,
+    Hu,
+    Hy,
+    It,
+    Ka,
+    Kk,
+    Ky,
+    Lt,
+    Lv,
+    Mt,
+    Nl,
+    Pl,
+    Pt,
+    Ro,
+    Ru,
+    Sk,
+    Sl,
+    Sv,
+    Tg,
+    Tk,
+    Uk,
+    Uz,
 }
 
 impl<'de> Deserialize<'de> for Theme {
@@ -87,7 +120,41 @@ impl<'de> Deserialize<'de> for Language {
             {
                 let normalized = value.trim().to_ascii_lowercase();
                 match normalized.as_str() {
+                    "az" => Ok(Language::Az),
+                    "be" => Ok(Language::Be),
+                    "bg" => Ok(Language::Bg),
+                    "cs" => Ok(Language::Cs),
+                    "da" => Ok(Language::Da),
+                    "de" => Ok(Language::De),
+                    "el" => Ok(Language::El),
                     "en" => Ok(Language::En),
+                    "es" => Ok(Language::Es),
+                    "et" => Ok(Language::Et),
+                    "fi" => Ok(Language::Fi),
+                    "fr" => Ok(Language::Fr),
+                    "ga" => Ok(Language::Ga),
+                    "hr" => Ok(Language::Hr),
+                    "hu" => Ok(Language::Hu),
+                    "hy" => Ok(Language::Hy),
+                    "it" => Ok(Language::It),
+                    "ka" => Ok(Language::Ka),
+                    "kk" => Ok(Language::Kk),
+                    "ky" => Ok(Language::Ky),
+                    "lt" => Ok(Language::Lt),
+                    "lv" => Ok(Language::Lv),
+                    "mt" => Ok(Language::Mt),
+                    "nl" => Ok(Language::Nl),
+                    "pl" => Ok(Language::Pl),
+                    "pt" => Ok(Language::Pt),
+                    "ro" => Ok(Language::Ro),
+                    "ru" => Ok(Language::Ru),
+                    "sk" => Ok(Language::Sk),
+                    "sl" => Ok(Language::Sl),
+                    "sv" => Ok(Language::Sv),
+                    "tg" => Ok(Language::Tg),
+                    "tk" => Ok(Language::Tk),
+                    "uk" => Ok(Language::Uk),
+                    "uz" => Ok(Language::Uz),
                     _ => Ok(Language::Ru),
                 }
             }
