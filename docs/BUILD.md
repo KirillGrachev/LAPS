@@ -74,8 +74,15 @@ pwsh -NoProfile -File scripts/build-custom-nsis.ps1
 mt-MT, tg-TJ, tk-TM and uz-UZ from the committed WXL files, then copies the
 English MSI to `KMAruda.LAPS_X.Y.Z_x64_unified.msi`. The unified MSI contains
 all 35 application languages with an English installer UI.
-`build-custom-nsis.ps1` adds Azerbaijani, Kazakh, Kyrgyz, Maltese, Tajik and
-Turkmen to the generated 29-language NSIS setup and recompiles it.
+`build-custom-nsis.ps1` adds the six custom languages (Azerbaijani, Kazakh,
+Kyrgyz, Maltese, Tajik and Turkmen) to the generated 29-language NSIS setup. It
+installs the 17 additional standard Tauri message sets and the 6 custom ones
+(23 committed message files in total), the 12 MUI overrides that provide the
+missing `MULTIUSER` strings, and the Polish override that adds the missing
+`noPermissionToCloseApp` string and the current WebView2 exit-code variable,
+then patches the generated `installer.nsi` and recompiles the setup executable
+under the same versioned file name. The resulting installer resolves every
+string for all 35 languages, with no missing lang-string fallback.
 
 The MSI is built by WiX 3.14. On a workstation whose `%TEMP%` contains
 non-ASCII characters, `light.exe` can fail with `LGHT0001` /
