@@ -203,14 +203,17 @@ export function AuditTab() {
                                                         : t('common.unknown')}
                                                 </div>
                                             </TableCell>
-                                            <TableCell className="whitespace-nowrap align-middle">
+                                            <TableCell className="align-middle">
                                                 <div className="flex h-full min-h-[22px] items-center justify-center">
                                                     {ok ? (
                                                         <CheckCircle2 size={20} className="text-emerald-500" />
                                                     ) : (
-                                                        <span className="inline-flex items-center gap-1.5 text-red-500">
+                                                        <span className="flex min-w-0 items-center gap-1.5 text-red-500">
                                                             <XCircle size={20} />
-                                                            <span className="font-mono text-ui-xs font-bold">
+                                                            <span
+                                                                className="truncate font-mono text-ui-xs font-bold"
+                                                                title={event.code}
+                                                            >
                                                                 {event.code}
                                                             </span>
                                                         </span>

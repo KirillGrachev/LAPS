@@ -167,7 +167,7 @@ export function PasswordResult({ result, copyPassword }: PasswordResultProps) {
                                     transition={{ duration: 0.16 }}
                                     className="flex items-center gap-2 justify-center"
                                 >
-                                    <Copy size={24} strokeWidth={3} />
+                                    <Copy size={24} />
                                     <span className="whitespace-nowrap">{t('search.copyBtn')}</span>
                                 </motion.div>
                             )}

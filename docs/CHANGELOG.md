@@ -4,6 +4,22 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- The desktop window appears smoothly without a white flash: it starts hidden
+  and the frontend flips the reveal class after hydration, so the first paint
+  fades in on the themed background (bounded fallback when the frontend never
+  signals readiness; instant under `prefers-reduced-motion`).
+- The audit status table renders long error codes (such as `COMPUTER_NOT_FOUND`)
+  stably: the code column truncates with a tooltip and the row no longer jumps.
+- The Copy action uses the correct copy glyph from the shared icon set instead
+  of a lookalike stroke icon.
+- The date/time picker keeps a stable position and height across month changes:
+  the calendar always reserves six week rows, so the time section and apply
+  button no longer shift between five- and six-week months.
+
 ## [2.4.0] - 2026-12-26
 
 ### Added

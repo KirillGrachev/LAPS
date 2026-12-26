@@ -363,6 +363,10 @@ fn spawn_window_failsafe(app: AppHandle) {
                     warn!("фронтенд не показал окно за 6 секунд - показываю принудительно");
                     let _ = window.show();
                     let _ = window.set_focus();
+                    // The frontend never signalled readiness, so flip the
+                    // reveal class directly; otherwise the forced show stays
+                    // invisible (root opacity 0 until revealed).
+                    let _ = window.eval("document.body.classList.add('app-revealed')");
                 }
                 Ok(true) => {}
                 Err(e) => warn!(error = %e, "не удалось проверить видимость окна"),

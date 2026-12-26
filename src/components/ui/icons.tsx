@@ -47,6 +47,7 @@ function createStrokeIcon(children: ReactNode): IconComponent {
 // Icons already present in the PhoneBook set.
 export const ArrowLeft = createIcon('arrow-left');
 export const ArrowRight = createIcon('arrow-right');
+export const Copy = createIcon('copy');
 export const Monitor = createIcon('monitor');
 export const Moon = createIcon('moon');
 const Refresh = createIcon('refresh');
@@ -77,12 +78,6 @@ export const X = createStrokeIcon(
 
 // Large functional icons: stroke-SVG instead of a CSS mask keeps them
 // crisp at small sizes.
-export const Copy = createStrokeIcon(
-    <>
-        <rect x="9" y="9" width="11" height="11" rx="2" />
-        <path d="M5 15V5a2 2 0 0 1 2-2h10" />
-    </>,
-);
 export const Calendar = createStrokeIcon(
     <>
         <rect x="3" y="4" width="18" height="17" rx="2" />
