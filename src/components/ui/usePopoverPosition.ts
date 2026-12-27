@@ -18,7 +18,9 @@ export interface PopoverStyle {
  *
  * `width = 0` means stretch to the anchor width (lists).
  *
- * Drift on scroll/resize is unacceptable: the popover closes instead.
+ * Drift on scroll/resize is unacceptable: the popover closes instead. Scrolling
+ * inside the popover's own scrollable content (`contentRef`) must NOT close it —
+ * a long option list is reached by scrolling, so only page/window scroll closes.
  */
 export function usePopoverPosition(
     anchorRef: RefObject<HTMLElement | null>,
@@ -26,6 +28,7 @@ export function usePopoverPosition(
     width: number,
     height: number,
     margin = 8,
+    contentRef?: RefObject<HTMLElement | null>,
 ): PopoverStyle | null {
     const [style, setStyle] = useState<PopoverStyle | null>(null);
 
@@ -88,8 +91,12 @@ export function usePopoverPosition(
             compute();
             requestAnimationFrame(compute);
         };
-        const close = () => {
+        const close = (event: Event) => {
             if (performance.now() < suppressScrollCloseUntil) return;
+            // Ignore scrolls that originate inside the popover's own content
+            // (e.g. the option listbox); those must keep the popover open.
+            const target = event.target;
+            if (contentRef?.current && target instanceof Node && contentRef.current.contains(target)) return;
             setStyle(null);
         };
         window.addEventListener('resize', onResize);
@@ -99,7 +106,7 @@ export function usePopoverPosition(
             document.removeEventListener('scroll', close, true);
             observer?.disconnect();
         };
-    }, [open, anchorRef, width, height, margin]);
+    }, [open, anchorRef, width, height, margin, contentRef]);
 
     return style;
 }

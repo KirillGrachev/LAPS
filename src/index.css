@@ -231,7 +231,6 @@ body {
 /* Sonner toast customization */
 [data-sonner-toast] {
     padding: 14px !important;
-    padding-right: 44px !important;
     border-radius: 8px !important;
     display: flex !important;
     align-items: center !important;
@@ -243,41 +242,6 @@ body {
         0 2px 4px -1px rgba(0, 0, 0, 0.06) !important;
     background-color: var(--surface) !important;
     color: var(--foreground) !important;
-}
-
-[data-sonner-toast] [data-close-button] {
-    left: auto !important;
-    right: 12px !important;
-    top: 50% !important;
-    transform: translateY(-50%) !important;
-    background: transparent !important;
-    color: var(--muted-foreground) !important;
-    border: none !important;
-    opacity: 0.6 !important;
-    display: flex !important;
-    align-items: center !important;
-    justify-content: center !important;
-    width: 28px !important;
-    height: 28px !important;
-    border-radius: 10px !important;
-    transition-property: opacity, background-color, color, transform !important;
-    transition-duration: var(--motion-base) !important;
-    transition-timing-function: var(--motion-ease) !important;
-    cursor: pointer !important;
-    z-index: 100 !important;
-    box-shadow: none !important;
-}
-
-[data-sonner-toast] [data-close-button]:hover {
-    opacity: 1 !important;
-    background: var(--surface-hover) !important;
-    color: #ef4444 !important;
-    transform: translateY(-50%) scale(1.05) !important;
-}
-
-[data-sonner-toast] [data-close-button] svg {
-    width: 14px !important;
-    height: 14px !important;
 }
 
 .dark [data-sonner-toast] {

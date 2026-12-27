@@ -47,7 +47,7 @@ export function Select<T extends string | number>({
     const listId = useId();
 
     const panelHeight = Math.min(options.length, MAX_ROWS) * ROW_HEIGHT + 24;
-    const position = usePopoverPosition(rootRef, open, 0, panelHeight);
+    const position = usePopoverPosition(rootRef, open, 0, panelHeight, 8, popRef);
     const selectedIndex = Math.max(
         0,
         options.findIndex((option) => option.value === value),
@@ -67,6 +67,14 @@ export function Select<T extends string | number>({
     useEffect(() => {
         if (!open) setActiveIndex(selectedIndex);
     }, [open, selectedIndex]);
+
+    // In a list longer than the visible window the highlighted row can sit
+    // outside the scroll viewport; keep it in view on keyboard navigation.
+    useEffect(() => {
+        if (!open) return;
+        const option = popRef.current?.children[activeIndex];
+        option?.scrollIntoView?.({ block: 'nearest' });
+    }, [open, activeIndex]);
 
     useEffect(() => {
         if (!open) return;
