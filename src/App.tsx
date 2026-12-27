@@ -110,7 +110,7 @@ function MainApp() {
                 position="bottom-right"
                 theme={resolvedTheme}
                 duration={4000}
-                closeButton={true}
+                closeButton={false}
                 richColors={true}
                 visibleToasts={3}
                 toastOptions={{
