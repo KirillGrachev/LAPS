@@ -4,10 +4,12 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [2.5.0] - 2026-12-27
 
 ### Added
 
+- The application interface now supports 35 languages with native names,
+  locale-aware date/time formatting and English fallback.
 - All 35 application languages now have per-language MSI installers: 24 are
   produced by Tauri/WiX and 11 use committed full WXL translations. The existing
   per-language MSIs are preserved.
