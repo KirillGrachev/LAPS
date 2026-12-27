@@ -71,11 +71,18 @@ application payload contains all 35 application languages; only the installer
 UI itself is English. Because it is a byte-for-byte copy of the `en-US` MSI,
 both files intentionally share the same SHA-256 hash in the checksum file.
 
-The NSIS installer uses the 29 standard Tauri languages plus six committed
-custom languages (Azerbaijani, Kazakh, Kyrgyz, Maltese, Tajik and Turkmen).
-`scripts/build-custom-nsis.ps1` installs the custom MUI and language files,
-patches the Tauri-generated `installer.nsi` to add the six languages, and
-recompiles the setup executable with the same versioned file name.
+The NSIS installer is fully localized for all 35 languages: the 29 standard
+Tauri languages plus the six committed custom languages (Azerbaijani, Kazakh,
+Kyrgyz, Maltese, Tajik and Turkmen). Because Tauri only bundles the 29 standard
+languages, the repository commits 23 Tauri message files for the languages it
+does not bundle — 17 additional standard languages and the 6 custom ones —
+along with 12 MUI overrides that supply the missing `MULTIUSER` strings and a
+Polish override that adds the missing `noPermissionToCloseApp` string and the
+current WebView2 exit-code variable. `scripts/build-custom-nsis.ps1` installs
+the custom MUI and language files, patches the Tauri-generated `installer.nsi`
+to register the six additional languages, and recompiles the setup executable
+under the same versioned file name, so the final setup resolves every string
+for all 35 languages with no missing lang-string fallback.
 
 ## Signing
 

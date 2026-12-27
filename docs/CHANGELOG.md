@@ -14,8 +14,12 @@ All notable changes to this project are documented here. The format follows
 - A unified MSI (`..._x64_unified.msi`) contains all 35 application languages
   with an English installer UI for deployments that do not need 35 separate
   files.
-- The NSIS setup now includes all 35 installer languages: the 29 standard Tauri
-  languages plus Azerbaijani, Kazakh, Kyrgyz, Maltese, Tajik and Turkmen.
+- The NSIS setup now ships all 35 installer languages: the 29 standard Tauri
+  languages plus Azerbaijani, Kazakh, Kyrgyz, Maltese, Tajik and Turkmen. This
+  is backed by 23 committed Tauri message files (17 additional standard
+  languages plus the 6 custom ones), 12 MUI overrides that supply the missing
+  `MULTIUSER` strings, and a Polish override that adds the missing
+  `noPermissionToCloseApp` string and the current WebView2 exit-code variable.
 
 ### Changed
 

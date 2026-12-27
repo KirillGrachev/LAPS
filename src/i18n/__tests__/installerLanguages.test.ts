@@ -127,15 +127,93 @@ describe('installer language coverage', () => {
 
     it('ships complete MUI strings for every custom NSIS language', () => {
         const standardFiles = readFiles(join(root, 'src-tauri', 'installer', 'nsis', 'mui'), '.nsh');
-        const tauriFiles = readFiles(join(root, 'src-tauri', 'installer', 'nsis', 'tauri'), '.nsh');
 
         expect(standardFiles).toHaveLength(6);
-        expect(tauriFiles).toHaveLength(6);
         for (const file of standardFiles) {
             const source = readFileSync(file, 'utf8');
             expect(source.match(/\$\{LangFileString\}/g)).toHaveLength(64);
             expect(source).toContain('!insertmacro LANGFILE');
             expect(source).not.toContain('LANG_ENGLISH');
+        }
+    });
+
+    it('ships Tauri message strings for all 24 non-stock NSIS languages, including Polish', () => {
+        const tauriFiles = readFiles(join(root, 'src-tauri', 'installer', 'nsis', 'tauri'), '.nsh');
+
+        expect(tauriFiles).toHaveLength(24);
+        for (const file of tauriFiles) {
+            const source = readFileSync(file, 'utf8');
+            expect(source.match(/LangString \w+ \$\{LANG_/g)).toHaveLength(28);
+            expect(source.match(/\$\{LANG_/g)).toHaveLength(28);
+        }
+    });
+
+    it('escapes every raw double quote inside NSIS string literals', () => {
+        const directories = [
+            join(root, 'src-tauri', 'installer', 'nsis', 'tauri'),
+            join(root, 'src-tauri', 'installer', 'nsis', 'mui'),
+            join(root, 'src-tauri', 'installer', 'nsis', 'mui-overrides'),
+        ];
+
+        const declaration = /^\s*(?:LangString\s+\w+\s+\$\{LANG_[A-Za-z0-9_]+\}|\$\{LangFileString\}\s+\w+)\s+/;
+        const offenders: string[] = [];
+
+        for (const directory of directories) {
+            for (const file of readFiles(directory, '.nsh')) {
+                const lines = readFileSync(file, 'utf8').split(/\r?\n/);
+
+                lines.forEach((line, index) => {
+                    const match = declaration.exec(line);
+                    if (!match) {
+                        return;
+                    }
+
+                    const literal = line.slice(match[0].length);
+                    if (!literal.startsWith('"')) {
+                        return;
+                    }
+
+                    // Locate the first unescaped closing quote; `$\"` is an escaped
+                    // internal quote and must not terminate the literal.
+                    let closing = -1;
+                    for (let i = 1; i < literal.length; i += 1) {
+                        if (literal[i] !== '"') {
+                            continue;
+                        }
+                        if (literal.slice(i - 2, i) === '$\\') {
+                            continue;
+                        }
+                        closing = i;
+                        break;
+                    }
+
+                    if (closing === -1) {
+                        offenders.push(`${file}:${index + 1}: ${line.trim()}`);
+                        return;
+                    }
+
+                    // Everything after the closing quote must be whitespace and/or
+                    // an NSIS comment introduced by `#` or `;`.
+                    const trailing = literal.slice(closing + 1);
+                    if (/^\s*(?:[#;].*)?$/.test(trailing)) {
+                        return;
+                    }
+
+                    offenders.push(`${file}:${index + 1}: ${line.trim()}`);
+                });
+            }
+        }
+
+        expect(offenders).toEqual([]);
+    });
+
+    it('ships MUI overrides with the missing MULTIUSER strings', () => {
+        const overrideFiles = readFiles(join(root, 'src-tauri', 'installer', 'nsis', 'mui-overrides'), '.nsh');
+
+        expect(overrideFiles).toHaveLength(12);
+        for (const file of overrideFiles) {
+            const source = readFileSync(file, 'utf8');
+            expect(source.match(/\$\{LangFileString\}\s+MULTIUSER_/g)).toHaveLength(5);
         }
     });
 
