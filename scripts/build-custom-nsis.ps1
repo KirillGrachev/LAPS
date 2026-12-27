@@ -84,13 +84,43 @@ if (-not (Test-Path $bundleDir)) {
 
 function Resolve-NsisTools {
     $localTauri = Join-Path $env:LOCALAPPDATA 'tauri'
-    $candidates = @(
-        (Join-Path $localTauri 'NSIS'),
-        (Join-Path $RepoRoot 'src-tauri/target/nsis')
-    )
+
+    # Tauri pins NSIS into versioned directories such as NSIS-3.13. Prefer the
+    # highest version so the choice is deterministic, then fall back to the
+    # unversioned NSIS directory and the target copy.
+    $best = $null
+    $bestVersion = $null
+    $bestName = $null
+    if (Test-Path -LiteralPath $localTauri) {
+        foreach ($dir in (Get-ChildItem -LiteralPath $localTauri -Directory -Filter 'NSIS-*')) {
+            if (-not (Test-Path -LiteralPath (Join-Path $dir.FullName 'makensis.exe'))) {
+                continue
+            }
+            # Unparseable versions rank lowest (0.0) but remain usable.
+            $version = [version]'0.0'
+            if ($dir.Name -match '^NSIS-(\d+(?:\.\d+)+)') {
+                $version = [version]$Matches[1]
+            }
+            if ($null -eq $bestVersion -or
+                $version -gt $bestVersion -or
+                ($version -eq $bestVersion -and [string]::CompareOrdinal($dir.Name, $bestName) -lt 0)) {
+                $best = $dir.FullName
+                $bestVersion = $version
+                $bestName = $dir.Name
+            }
+        }
+    }
+
+    $candidates = @()
+    if ($best) {
+        $candidates += $best
+    }
+    $candidates += (Join-Path $localTauri 'NSIS')
+    $candidates += (Join-Path $RepoRoot 'src-tauri/target/nsis')
 
     foreach ($candidate in $candidates) {
-        if (Test-Path (Join-Path $candidate 'makensis.exe')) {
+        if (Test-Path -LiteralPath (Join-Path $candidate 'makensis.exe')) {
+            Write-Host "Using NSIS tools from: $candidate"
             return $candidate
         }
     }
