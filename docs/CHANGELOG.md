@@ -4,6 +4,23 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.5.1] - 2026-12-27
+
+### Fixed
+
+- Clicking Copy no longer renders the two close (X) icons that appeared on
+  the success and clipboard-clear toasts; the toast notifications themselves
+  and the button's Ready state are unchanged.
+- The 35-language selector no longer closes when the list is scrolled
+  internally, so every language can be reached and selected; scrolling the
+  page still closes the list.
+
+### Internal
+
+- Select tests now cover a 35-option list and both internal and page scroll
+  behaviour.
+- E2E coverage added for the copy Ready state without toast close buttons.
+
 ## [2.5.0] - 2026-12-27
 
 ### Added
