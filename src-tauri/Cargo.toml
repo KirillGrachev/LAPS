@@ -11,8 +11,14 @@ rust-version = "1.92"
 name = "app_lib"
 crate-type = ["cdylib", "rlib"]
 
+[features]
+default = []
+# Managed rollout: administrative settings are compiled into the exe.
+embedded-config = []
+
 [build-dependencies]
 tauri-build = { version = "2.8.0", features = [] }
+serde_json = "1"
 
 [dependencies]
 tauri = { version = "2.13.0", features = [] }
@@ -46,6 +52,13 @@ time = { version = "0.3", features = ["formatting", "parsing", "local-offset", "
 
 # Гарантированное затирание секретов (пароль bind-учётки) в памяти.
 zeroize = { version = "1", features = ["derive", "serde"] }
+
+# AES-256-GCM envelope (KMLAPS1) for encrypted file containers.
+aes-gcm = "0.10"
+# SHA-256: per-file key derivation from the master key.
+sha2 = "0.11"
+# OS CSPRNG: master key and per-file nonce generation.
+getrandom = "0.3"
 
 # PNG-иконка окна (встраивается в бинарник, не зависит от кэша иконок Windows).
 image = { version = "0.25", default-features = false, features = ["png"] }

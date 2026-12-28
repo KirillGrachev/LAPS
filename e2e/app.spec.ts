@@ -157,3 +157,43 @@ test('тестовый режим: на экране входа нет инди�
 
     await expect(page.getByText(/Caps Lock/i)).toHaveCount(0);
 });
+
+test('тестовый режим: встроенный управляемый профиль скрывает AD и Безопасность в настройках', async ({ page }) => {
+    await page.addInitScript(() => {
+        localStorage.setItem(
+            'kmaruda-laps-mock-config',
+            JSON.stringify({
+                schemaVersion: 1,
+                theme: 'system',
+                language: 'ru',
+                ldapUrl: '',
+                baseDn: '',
+                useStartTls: false,
+                allowInvalidTls: false,
+                auditEnabled: true,
+                clipboardClearSeconds: 30,
+                testMode: true,
+            }),
+        );
+        localStorage.setItem('kmaruda-laps-mock-embedded-profile', JSON.stringify({ profile: 'HQ', revision: 1 }));
+    });
+
+    await page.goto('/');
+    await page.getByRole('button', { name: 'Войти' }).click();
+
+    await expect(page.getByPlaceholder(/ИМЯ, FQDN ИЛИ IP/)).toBeVisible({ timeout: 15_000 });
+    await page.getByPlaceholder(/ИМЯ, FQDN ИЛИ IP/).fill('WS01');
+    await page.getByRole('button', { name: 'Найти' }).click();
+
+    await expect(page.getByText('WS01', { exact: true }).first()).toBeVisible();
+
+    await page.getByRole('button', { name: 'Настройки' }).click();
+
+    await expect(page.getByText('Интерфейс')).toBeVisible();
+    await expect(page.getByText('Active Directory')).not.toBeVisible();
+    await expect(page.getByText('Безопасность')).not.toBeVisible();
+
+    await page.getByText('Интерфейс').click();
+    await expect(page.getByRole('radiogroup', { name: 'Цветовая тема' })).toBeVisible();
+    await expect(page.locator('#interfaceLanguage')).toBeVisible();
+});

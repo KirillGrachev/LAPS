@@ -127,8 +127,29 @@ export function SettingsTab({ preAuth = false, onBackToLogin }: SettingsTabProps
     const [testResult, setTestResult] = useState<ConnectionTest | null>(null);
     const [testError, setTestError] = useState<string | null>(null);
     const [testModeBusy, setTestModeBusy] = useState(false);
+    const [managed, setManaged] = useState(false);
     /** Draft at the moment save completes: tells "everything saved" from "typing continued". */
     const draftRef = useRef<SaveConfigRequest>(draft);
+
+    useEffect(() => {
+        let active = true;
+        tauriInvoke<{ profile: string | null; revision: number | null } | null>('embedded_profile_meta')
+            .then((result) => {
+                if (active) setManaged(result != null);
+            })
+            .catch(() => {
+                if (active) setManaged(false);
+            });
+        return () => {
+            active = false;
+        };
+    }, []);
+
+    useEffect(() => {
+        if (managed && (view === 'ad' || view === 'security')) {
+            setView('menu');
+        }
+    }, [managed, view]);
 
     useEffect(() => {
         draftRef.current = draft;
@@ -248,13 +269,15 @@ export function SettingsTab({ preAuth = false, onBackToLogin }: SettingsTabProps
             <div className="shrink-0 w-full max-w-[600px] mx-auto my-auto flex flex-col gap-5 py-6">
                 {view === 'menu' && (
                     <div className="flex flex-col gap-3">
-                        <MenuRow title={t('settings.ad.title')} onClick={() => setView('ad')} />
-                        <MenuRow title={t('settings.security.title')} onClick={() => setView('security')} />
+                        {!managed && <MenuRow title={t('settings.ad.title')} onClick={() => setView('ad')} />}
+                        {!managed && (
+                            <MenuRow title={t('settings.security.title')} onClick={() => setView('security')} />
+                        )}
                         <MenuRow title={t('settings.interface.title')} onClick={() => setView('interface')} />
                     </div>
                 )}
 
-                {view === 'ad' && (
+                {view === 'ad' && !managed && (
                     <div className="flex flex-col gap-5">
                         <div className="bg-surface border border-border rounded-[16px] p-[16px] shadow-sm flex items-center justify-between gap-[16px]">
                             <div className="flex flex-col gap-0.5 min-w-0 pr-4">
@@ -355,7 +378,7 @@ export function SettingsTab({ preAuth = false, onBackToLogin }: SettingsTabProps
                     </div>
                 )}
 
-                {view === 'security' && (
+                {view === 'security' && !managed && (
                     <div className="flex flex-col gap-5 bg-surface rounded-2xl p-6">
                         <ToggleRow
                             id="audit"

@@ -64,6 +64,10 @@ pub enum AppError {
     #[error("Журнал аудита: {0}")]
     Audit(String),
 
+    /// Encryption/decryption of local file containers (KMLAPS1 envelope).
+    #[error("Шифрование: {0}")]
+    Crypto(String),
+
     #[error("{0}")]
     NotFound(String),
 
@@ -89,6 +93,7 @@ impl AppError {
             Self::PermissionDenied(_) => "PERMISSION_DENIED",
             Self::NotAuthenticated => "NOT_AUTHENTICATED",
             Self::Audit(_) => "AUDIT_ERROR",
+            Self::Crypto(_) => "CRYPTO_ERROR",
             Self::NotFound(_) => "NOT_FOUND",
             Self::Internal(_) => "INTERNAL",
         }
@@ -150,6 +155,7 @@ mod tests {
             AppError::PermissionDenied("x".into()),
             AppError::NotAuthenticated,
             AppError::Audit("x".into()),
+            AppError::Crypto("x".into()),
             AppError::NotFound("x".into()),
             AppError::Internal("x".into()),
         ];

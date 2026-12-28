@@ -1,9 +1,11 @@
 //! Application services: authentication, configuration, native LDAP client,
-//! LAPS domain logic, audit log, WebView2 Runtime pre-check.
+//! LAPS domain logic, audit log, embedded file encryption, WebView2 Runtime
+//! pre-check.
 
 pub mod audit;
 pub mod auth;
 pub mod config;
+pub mod crypto;
 pub mod laps;
 pub mod ldap;
 pub mod secure;

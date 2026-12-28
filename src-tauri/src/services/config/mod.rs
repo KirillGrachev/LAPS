@@ -5,6 +5,10 @@ mod model;
 mod store;
 mod validate;
 
+// Managed rollout profile; applied to configs by the store overlay and
+// surfaced to the frontend through the embedded_profile_meta command.
+pub mod embedded;
+
 #[allow(unused_imports)]
 // Theme/Language are re-exported for external access but unused inside lib
 pub use model::{AppConfig, ConnectionTest, Language, SaveConfigRequest, Theme};
