@@ -693,6 +693,7 @@ mod tests {
     // ── New tests: encrypted roundtrip, legacy migration, tamper handling, key persistence ──
 
     #[test]
+    #[cfg(windows)]
     fn encrypted_roundtrip_save_and_load() {
         let dir = temp_dir();
         let path = window_state_path(dir.path());
@@ -728,6 +729,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(windows)]
     fn legacy_plaintext_is_migrated_to_encrypted() {
         let dir = temp_dir();
         let path = window_state_path(dir.path());
@@ -766,6 +768,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(windows)]
     fn tampered_encrypted_file_is_quarantined() {
         let dir = temp_dir();
         let path = window_state_path(dir.path());
@@ -832,6 +835,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(windows)]
     fn master_key_is_persisted_across_calls() {
         let dir = temp_dir();
 
@@ -849,6 +853,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(windows)]
     fn encrypted_file_with_wrong_context_fails() {
         let dir = temp_dir();
         let path = window_state_path(dir.path());

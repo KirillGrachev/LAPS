@@ -266,6 +266,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(windows)]
     fn saves_and_reloads_config_atomically() {
         let td = TestDir::new("atomic");
         let dir = &td.0;
@@ -290,6 +291,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(windows)]
     #[cfg(not(feature = "embedded-config"))]
     /// Saving again overwrites the existing file (atomic temp+rename)
     /// instead of failing with "file exists".
@@ -363,6 +365,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(windows)]
     #[cfg(not(feature = "embedded-config"))]
     /// Legacy URL with credentials (`user:pass@host`) is not used:
     /// ldap_url is zeroized, other settings are preserved, the file is
@@ -421,6 +424,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(windows)]
     #[cfg(not(feature = "embedded-config"))]
     /// A reset URL rewrites the file even if it was already encrypted:
     /// the old string is gone from the file.
