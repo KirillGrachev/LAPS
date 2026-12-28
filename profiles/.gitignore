@@ -1,0 +1,4 @@
+# Organization profiles stay local; only this file and README are tracked.
+*
+!.gitignore
+!README.md
