@@ -1,7 +1,6 @@
 import { FormEvent, useState } from 'react';
-import { AnimatePresence, motion } from 'motion/react';
 import { toast } from 'sonner';
-import { Loader2, Eye, EyeOff, ArrowBigUp } from '../ui/icons';
+import { Loader2, Eye, EyeOff } from '../ui/icons';
 import { Logo } from '../ui/Logo';
 import { Input } from '../ui/Input';
 import { Button } from '../ui/Button';
@@ -35,13 +34,8 @@ export function LoginScreen({ onOpenSettings }: LoginScreenProps) {
     const [account, setAccount] = useState('');
     const [password, setPassword] = useState('');
     const [showPassword, setShowPassword] = useState(false);
-    const [capsOn, setCapsOn] = useState(false);
     const [isLoggingIn, setIsLoggingIn] = useState(false);
     const [error, setError] = useState<string | null>(null);
-
-    const trackCaps = (e: React.KeyboardEvent<HTMLInputElement>) => {
-        setCapsOn(e.getModifierState('CapsLock'));
-    };
 
     const enter = async (sso: boolean, e?: FormEvent) => {
         e?.preventDefault();
@@ -112,8 +106,6 @@ export function LoginScreen({ onOpenSettings }: LoginScreenProps) {
                                 type={showPassword ? 'text' : 'password'}
                                 value={password}
                                 onChange={(e) => setPassword(e.target.value)}
-                                onKeyUp={trackCaps}
-                                onKeyDown={trackCaps}
                                 disabled={isLoggingIn}
                                 className="w-full h-[42px] text-center font-bold px-11 placeholder:font-medium"
                                 placeholder={t('auth.passwordPlaceholder')}
@@ -127,28 +119,14 @@ export function LoginScreen({ onOpenSettings }: LoginScreenProps) {
                                 onClick={() => setShowPassword((v) => !v)}
                                 aria-label={showPassword ? t('app.hide') : t('app.show')}
                                 aria-pressed={showPassword}
-                                className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1.5 text-muted-foreground hover:text-foreground transition-colors"
+                                className="absolute right-2.5 top-1/2 -translate-y-1/2 flex h-7 w-7 items-center justify-center text-muted-foreground hover:text-foreground transition-colors"
                                 title={showPassword ? t('app.hide') : t('app.show')}
                             >
-                                {showPassword ? <EyeOff size={16} /> : <Eye size={16} />}
+                                <span className="grid h-4 w-4 place-items-center">
+                                    {showPassword ? <EyeOff size={16} /> : <Eye size={16} />}
+                                </span>
                             </button>
                         </div>
-                        <AnimatePresence initial={false}>
-                            {capsOn && (
-                                <motion.div
-                                    initial={{ height: 0, opacity: 0 }}
-                                    animate={{ height: 'auto', opacity: 1 }}
-                                    exit={{ height: 0, opacity: 0 }}
-                                    transition={{ duration: 0.2, ease: 'easeOut' }}
-                                    className="overflow-hidden"
-                                >
-                                    <span className="inline-flex items-center justify-center gap-1.5 text-ui-xs font-bold text-amber-500">
-                                        <ArrowBigUp size={12} className="shrink-0" />
-                                        {t('auth.capsLock')}
-                                    </span>
-                                </motion.div>
-                            )}
-                        </AnimatePresence>
                     </div>
                     <Button
                         type="submit"

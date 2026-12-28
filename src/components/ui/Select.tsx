@@ -44,6 +44,7 @@ export function Select<T extends string | number>({
     const rootRef = useRef<HTMLDivElement>(null);
     const popRef = useRef<HTMLDivElement>(null);
     const triggerRef = useRef<HTMLButtonElement>(null);
+    const shouldScrollRef = useRef(false);
     const listId = useId();
 
     const panelHeight = Math.min(options.length, MAX_ROWS) * ROW_HEIGHT + 24;
@@ -68,13 +69,18 @@ export function Select<T extends string | number>({
         if (!open) setActiveIndex(selectedIndex);
     }, [open, selectedIndex]);
 
-    // In a list longer than the visible window the highlighted row can sit
-    // outside the scroll viewport; keep it in view on keyboard navigation.
+    // Keyboard navigation can move the highlighted row outside the scroll
+    // viewport; scroll it into view. Hover-driven index changes must not
+    // scroll, otherwise the list jumps while the pointer crosses rows.
+    // The popover renders one commit late (position is computed in a layout
+    // effect), so the flag is only consumed once the option node exists.
     useEffect(() => {
-        if (!open) return;
+        if (!open || !shouldScrollRef.current) return;
         const option = popRef.current?.children[activeIndex];
-        option?.scrollIntoView?.({ block: 'nearest' });
-    }, [open, activeIndex]);
+        if (!option) return;
+        shouldScrollRef.current = false;
+        option.scrollIntoView?.({ block: 'nearest' });
+    }, [open, activeIndex, position]);
 
     useEffect(() => {
         if (!open) return;
@@ -118,6 +124,7 @@ export function Select<T extends string | number>({
                           ? Math.max(0, selectedIndex - 1)
                           : selectedIndex,
                 );
+                shouldScrollRef.current = true;
                 setOpen(true);
             }
             return;
@@ -125,15 +132,19 @@ export function Select<T extends string | number>({
 
         if (key === 'ArrowDown') {
             event.preventDefault();
+            shouldScrollRef.current = true;
             setActiveIndex((index) => Math.min(options.length - 1, index + 1));
         } else if (key === 'ArrowUp') {
             event.preventDefault();
+            shouldScrollRef.current = true;
             setActiveIndex((index) => Math.max(0, index - 1));
         } else if (key === 'Home') {
             event.preventDefault();
+            shouldScrollRef.current = true;
             setActiveIndex(0);
         } else if (key === 'End') {
             event.preventDefault();
+            shouldScrollRef.current = true;
             setActiveIndex(options.length - 1);
         } else if (key === 'Enter' || key === ' ') {
             event.preventDefault();
@@ -151,6 +162,7 @@ export function Select<T extends string | number>({
                 return options[position].label.toLocaleLowerCase().startsWith(needle);
             });
             if (found >= 0) {
+                shouldScrollRef.current = true;
                 setActiveIndex((start + found) % options.length);
             }
         }
@@ -170,7 +182,10 @@ export function Select<T extends string | number>({
                 aria-activedescendant={open && options.length > 0 ? optionId(activeIndex) : undefined}
                 disabled={disabled}
                 onClick={() => {
-                    if (!open) setActiveIndex(selectedIndex);
+                    if (!open) {
+                        setActiveIndex(selectedIndex);
+                        shouldScrollRef.current = true;
+                    }
                     setOpen((value) => !value);
                 }}
                 onKeyDown={onTriggerKeyDown}
