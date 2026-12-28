@@ -16,7 +16,9 @@
 //!   passed as the GCM AAD, so an envelope cannot be replayed under a
 //!   different context or tampered with.
 
+#[cfg(windows)]
 use std::fs;
+#[cfg(windows)]
 use std::io::Write;
 use std::path::Path;
 
@@ -28,9 +30,11 @@ use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
 
 use crate::error::AppError;
+#[cfg(windows)]
 use crate::services::secure;
 
 /// Sidecar file that holds the DPAPI-wrapped master key.
+#[cfg(windows)]
 pub const KEY_FILE_NAME: &str = "laps-master.key";
 
 /// Magic prefix of an encrypted container.
@@ -167,6 +171,7 @@ pub fn load_or_create_master_key(_dir: &Path) -> Result<Zeroizing<Vec<u8>>, AppE
 
 /// Writes bytes atomically: temp file, sync, rename; the temp file is
 /// removed if any step fails.
+#[cfg(windows)]
 fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), AppError> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
