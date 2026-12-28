@@ -18,7 +18,12 @@ const EMBEDDED_JSON: &str = include_str!(concat!(env!("OUT_DIR"), "/embedded-con
 #[derive(Debug, Clone)]
 pub struct EmbeddedProfile {
     pub config: AppConfig,
+    // Rollout metadata: verified by tests, not read by runtime code.
+    #[cfg(feature = "embedded-config")]
+    #[allow(dead_code)]
     pub name: Option<String>,
+    #[cfg(feature = "embedded-config")]
+    #[allow(dead_code)]
     pub revision: Option<u32>,
 }
 

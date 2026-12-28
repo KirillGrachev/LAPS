@@ -5,8 +5,7 @@ mod model;
 mod store;
 mod validate;
 
-// Managed rollout profile; consumed by the config overlay in a follow-up slice.
-#[allow(dead_code)]
+// Managed rollout profile; applied to configs by the store overlay.
 mod embedded;
 
 #[allow(unused_imports)]

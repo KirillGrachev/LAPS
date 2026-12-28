@@ -25,6 +25,22 @@ const CONFIG_FILE: &str = "config.json";
 const KMLAPS1_MAGIC: &[u8] = b"KMLAPS1";
 const CONFIG_CONTEXT: &[u8] = b"kmaruda-laps/config/v1";
 
+/// Applies the embedded managed profile to `config`, overriding all
+/// organization-managed fields. Theme and language are always preserved
+/// from the local user's config (never copied from the profile).
+fn apply_embedded(config: &mut AppConfig) {
+    if let Some(profile) = super::embedded::profile() {
+        config.schema_version = profile.config.schema_version;
+        config.ldap_url = profile.config.ldap_url;
+        config.base_dn = profile.config.base_dn;
+        config.use_start_tls = profile.config.use_start_tls;
+        config.allow_invalid_tls = profile.config.allow_invalid_tls;
+        config.audit_enabled = profile.config.audit_enabled;
+        config.clipboard_clear_seconds = profile.config.clipboard_clear_seconds;
+        config.test_mode = profile.config.test_mode;
+    }
+}
+
 pub struct ConfigStore;
 
 impl ConfigStore {
@@ -112,6 +128,10 @@ impl ConfigStore {
                         }
                     }
                 };
+
+                // Apply embedded managed profile before any migration write.
+                apply_embedded(&mut config);
+
                 // Transparent migration: a legacy plaintext or DPAPI config is
                 // immediately rewritten as KMLAPS1 so it is not left open;
                 // a reset URL is rewritten via the same atomic path. A write
@@ -145,7 +165,7 @@ impl ConfigStore {
         let path = Self::config_path(dir);
         let request = validate_request(request)?;
 
-        let config = AppConfig {
+        let mut config = AppConfig {
             schema_version: crate::services::config::model::CONFIG_SCHEMA_VERSION,
             theme: request.theme,
             language: request.language,
@@ -157,6 +177,9 @@ impl ConfigStore {
             clipboard_clear_seconds: request.clipboard_clear_seconds,
             test_mode: request.test_mode,
         };
+
+        // Apply embedded managed profile before write.
+        apply_embedded(&mut config);
 
         Self::write_atomic(&path, &config)?;
         Ok(config)
@@ -210,10 +233,10 @@ mod tests {
     /// Unique test directory: removed on scope exit even if the test fails
     /// with a panic (a manual `remove_dir_all` at the end of the test is
     /// skipped on panic, and directories accumulate).
-    struct TestDir(PathBuf);
+    pub(crate) struct TestDir(pub(crate) PathBuf);
 
     impl TestDir {
-        fn new(tag: &str) -> Self {
+        pub(crate) fn new(tag: &str) -> Self {
             let dir =
                 std::env::temp_dir().join(format!("kmaruda-laps-{tag}-{}", std::process::id()));
             let _ = fs::remove_dir_all(&dir);
@@ -228,7 +251,7 @@ mod tests {
         }
     }
 
-    fn request() -> SaveConfigRequest {
+    pub(crate) fn request() -> SaveConfigRequest {
         SaveConfigRequest {
             theme: crate::services::config::Theme::Dark,
             language: crate::services::config::Language::Ru,
@@ -267,6 +290,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(not(feature = "embedded-config"))]
     /// Saving again overwrites the existing file (atomic temp+rename)
     /// instead of failing with "file exists".
     fn overwrites_existing_config() {
@@ -285,6 +309,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(not(feature = "embedded-config"))]
     fn reads_legacy_plaintext_config() {
         let td = TestDir::new("plain");
         let dir = &td.0;
@@ -338,6 +363,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(not(feature = "embedded-config"))]
     /// Legacy URL with credentials (`user:pass@host`) is not used:
     /// ldap_url is zeroized, other settings are preserved, the file is
     /// rewritten and no plaintext password remains in it.
@@ -370,6 +396,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(not(feature = "embedded-config"))]
     /// A valid URL is left untouched: saved as is, ldap://
     /// automatically enables StartTLS.
     fn valid_url_preserved_on_load() {
@@ -394,6 +421,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(not(feature = "embedded-config"))]
     /// A reset URL rewrites the file even if it was already encrypted:
     /// the old string is gone from the file.
     fn reset_url_rewrites_file() {
@@ -421,6 +449,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(not(feature = "embedded-config"))]
     /// A whitespace-only URL is not reset: trim().is_empty() short-circuits
     /// the branch, and ensure_connection_config rejects such a value on
     /// connect.
@@ -498,6 +527,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(not(feature = "embedded-config"))]
     /// Legacy plaintext config is migrated to KMLAPS1 on load.
     #[cfg(windows)]
     fn legacy_plaintext_migrated_to_kmlaps1() {
@@ -530,6 +560,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(not(feature = "embedded-config"))]
     /// Legacy DPAPI config is migrated to KMLAPS1 on load.
     #[cfg(windows)]
     fn legacy_dpapi_migrated_to_kmlaps1() {
@@ -556,5 +587,120 @@ mod tests {
         // Second load reads the KMLAPS1 container.
         let loaded2 = ConfigStore::load(dir).expect("load kmlaps1");
         assert_eq!(loaded2.ldap_url, "ldaps://dc1.company.ru");
+    }
+}
+
+#[cfg(all(test, feature = "embedded-config"))]
+mod embedded_tests {
+    use super::tests::{request, TestDir};
+    use super::*;
+
+    /// When the embedded feature is active, managed fields from the profile
+    /// override whatever the user tries to save. Theme and language remain
+    /// local (never copied from the profile).
+    #[test]
+    fn managed_fields_cannot_be_overridden_by_save() {
+        let td = TestDir::new("embedded-override");
+        let dir = &td.0;
+
+        // Save with values that differ from the embedded profile.
+        let mut req = request();
+        req.ldap_url = "ldap://evil.example.com".into();
+        req.base_dn = "DC=evil,DC=com".into();
+        req.audit_enabled = false;
+        req.clipboard_clear_seconds = 999;
+        req.test_mode = true;
+
+        let saved = ConfigStore::save(dir, req.clone()).expect("save");
+
+        // Managed fields must come from the embedded profile, not the request.
+        let profile = super::super::embedded::profile().expect("profile exists with feature");
+        assert_eq!(saved.ldap_url, profile.config.ldap_url);
+        assert_eq!(saved.base_dn, profile.config.base_dn);
+        assert_eq!(saved.audit_enabled, profile.config.audit_enabled);
+        assert_eq!(
+            saved.clipboard_clear_seconds,
+            profile.config.clipboard_clear_seconds
+        );
+        assert_eq!(saved.test_mode, profile.config.test_mode);
+
+        // Theme and language are preserved from the local request.
+        assert_eq!(saved.theme, req.theme);
+        assert_eq!(saved.language, req.language);
+    }
+
+    /// On load, managed fields are enforced even if the on-disk config has
+    /// different values. Theme and language stay local.
+    #[test]
+    fn managed_fields_enforced_on_load() {
+        let td = TestDir::new("embedded-load");
+        let dir = &td.0;
+
+        // Write a legacy plaintext config with different managed values.
+        let legacy = AppConfig {
+            ldap_url: "ldap://rogue.example.com".into(),
+            base_dn: "DC=rogue,DC=com".into(),
+            audit_enabled: false,
+            clipboard_clear_seconds: 1,
+            test_mode: true,
+            theme: crate::services::config::Theme::Light,
+            language: crate::services::config::Language::En,
+            ..AppConfig::default()
+        };
+        fs::write(
+            ConfigStore::config_path(dir),
+            serde_json::to_string(&legacy).unwrap(),
+        )
+        .unwrap();
+
+        let loaded = ConfigStore::load(dir).expect("load");
+
+        // Managed fields come from the embedded profile.
+        let profile = super::super::embedded::profile().expect("profile exists with feature");
+        assert_eq!(loaded.ldap_url, profile.config.ldap_url);
+        assert_eq!(loaded.base_dn, profile.config.base_dn);
+        assert_eq!(loaded.audit_enabled, profile.config.audit_enabled);
+        assert_eq!(
+            loaded.clipboard_clear_seconds,
+            profile.config.clipboard_clear_seconds
+        );
+        assert_eq!(loaded.test_mode, profile.config.test_mode);
+
+        // Theme and language are preserved from the local config.
+        assert_eq!(loaded.theme, crate::services::config::Theme::Light);
+        assert_eq!(loaded.language, crate::services::config::Language::En);
+    }
+
+    /// apply_embedded is a no-op when profile() returns None (feature off).
+    /// This test only runs with the feature on, so we verify that calling
+    /// apply_embedded with a known config produces the expected result.
+    #[test]
+    fn apply_embedded_overwrites_managed_fields_preserves_theme_language() {
+        let mut config = AppConfig {
+            ldap_url: "ldap://local".into(),
+            base_dn: "DC=local".into(),
+            audit_enabled: false,
+            clipboard_clear_seconds: 5,
+            test_mode: true,
+            theme: crate::services::config::Theme::Light,
+            language: crate::services::config::Language::En,
+            ..AppConfig::default()
+        };
+
+        apply_embedded(&mut config);
+
+        let profile = super::super::embedded::profile().expect("profile exists with feature");
+        assert_eq!(config.ldap_url, profile.config.ldap_url);
+        assert_eq!(config.base_dn, profile.config.base_dn);
+        assert_eq!(config.audit_enabled, profile.config.audit_enabled);
+        assert_eq!(
+            config.clipboard_clear_seconds,
+            profile.config.clipboard_clear_seconds
+        );
+        assert_eq!(config.test_mode, profile.config.test_mode);
+
+        // Theme and language must NOT be overwritten.
+        assert_eq!(config.theme, crate::services::config::Theme::Light);
+        assert_eq!(config.language, crate::services::config::Language::En);
     }
 }
