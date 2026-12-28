@@ -112,6 +112,7 @@ pub fn run() {
             commands::config::load_config,
             commands::config::save_config,
             commands::config::test_ldap_connection,
+            commands::config::embedded_profile_meta,
             commands::laps::search_computer,
             commands::laps::rotate_password,
             commands::laps::note_password_copied,

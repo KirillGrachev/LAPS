@@ -7,6 +7,7 @@
 //! must not reach the binary, so any credential-like key fails the build.
 
 use super::AppConfig;
+use serde::Serialize;
 
 #[cfg(feature = "embedded-config")]
 use serde::Deserialize;
@@ -18,12 +19,10 @@ const EMBEDDED_JSON: &str = include_str!(concat!(env!("OUT_DIR"), "/embedded-con
 #[derive(Debug, Clone)]
 pub struct EmbeddedProfile {
     pub config: AppConfig,
-    // Rollout metadata: verified by tests, not read by runtime code.
+    // Rollout metadata: surfaced to the frontend through profile_meta().
     #[cfg(feature = "embedded-config")]
-    #[allow(dead_code)]
     pub name: Option<String>,
     #[cfg(feature = "embedded-config")]
-    #[allow(dead_code)]
     pub revision: Option<u32>,
 }
 
@@ -34,6 +33,30 @@ pub fn profile() -> Option<EmbeddedProfile> {
         Some(parse(EMBEDDED_JSON).expect(
             "embedded config profile must be a valid kmaruda-laps/config export without credentials",
         ))
+    }
+    #[cfg(not(feature = "embedded-config"))]
+    {
+        None
+    }
+}
+
+/// Minimal rollout metadata for the frontend: the profile name and revision
+/// only - never the embedded configuration contents or credentials.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EmbeddedProfileInfo {
+    pub profile: Option<String>,
+    pub revision: Option<u32>,
+}
+
+/// The rollout metadata for managed builds, `None` for regular builds.
+pub fn profile_meta() -> Option<EmbeddedProfileInfo> {
+    #[cfg(feature = "embedded-config")]
+    {
+        profile().map(|profile| EmbeddedProfileInfo {
+            profile: profile.name,
+            revision: profile.revision,
+        })
     }
     #[cfg(not(feature = "embedded-config"))]
     {
@@ -193,6 +216,22 @@ mod tests {
         let profile = super::parse(super::EMBEDDED_JSON).expect("embedded profile");
         assert_eq!(profile.name.as_deref(), Some("HQ"));
     }
+
+    #[test]
+    fn profile_meta_surfaces_rollout_metadata() {
+        let meta = super::profile_meta().expect("profile exists with feature");
+        assert_eq!(meta.profile.as_deref(), Some("HQ"));
+    }
+
+    #[test]
+    fn profile_meta_serializes_minimal_camel_case() {
+        let meta = super::EmbeddedProfileInfo {
+            profile: Some("HQ".to_string()),
+            revision: Some(3),
+        };
+        let json = serde_json::to_value(&meta).expect("serialize");
+        assert_eq!(json, serde_json::json!({ "profile": "HQ", "revision": 3 }));
+    }
 }
 
 #[cfg(all(test, not(feature = "embedded-config")))]
@@ -200,5 +239,10 @@ mod tests {
     #[test]
     fn profile_is_none_without_feature() {
         assert!(super::profile().is_none());
+    }
+
+    #[test]
+    fn profile_meta_is_none_without_feature() {
+        assert!(super::profile_meta().is_none());
     }
 }

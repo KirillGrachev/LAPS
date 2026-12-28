@@ -6,7 +6,9 @@ use url::Url;
 
 use crate::error::AppError;
 use crate::services::audit::{current_actor, AuditAction, AuditLogger};
-use crate::services::config::{AppConfig, ConfigStore, ConnectionTest, SaveConfigRequest};
+use crate::services::config::{
+    embedded::EmbeddedProfileInfo, AppConfig, ConfigStore, ConnectionTest, SaveConfigRequest,
+};
 use crate::state::AppState;
 
 use super::{config_dir, run_blocking, write_audit, AdSession};
@@ -102,6 +104,14 @@ pub async fn test_ldap_connection(state: State<'_, AppState>) -> Result<Connecti
     result
 }
 
+/// Minimal managed rollout metadata for the frontend: the profile name and
+/// revision only (`null` for regular builds). Never exposes the embedded
+/// configuration itself or credentials.
+#[tauri::command]
+pub async fn embedded_profile_meta() -> Result<Option<EmbeddedProfileInfo>, AppError> {
+    run_blocking(move || Ok(crate::services::config::embedded::profile_meta())).await
+}
+
 /// Single-line message excerpt for the log.
 fn truncate_for_log(message: &str) -> String {
     const MAX_LEN: usize = 200;
@@ -178,5 +188,11 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(transport_type(&config), "plain");
+    }
+
+    #[test]
+    fn embedded_profile_meta_command_matches_service() {
+        let command = tauri::async_runtime::block_on(embedded_profile_meta()).expect("no error");
+        assert_eq!(command, crate::services::config::embedded::profile_meta());
     }
 }
