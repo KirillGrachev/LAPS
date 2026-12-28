@@ -251,6 +251,7 @@ mod tests {
         }
     }
 
+    #[cfg(any(windows, feature = "embedded-config"))]
     pub(crate) fn request() -> SaveConfigRequest {
         SaveConfigRequest {
             theme: crate::services::config::Theme::Dark,
