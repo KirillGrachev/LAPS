@@ -15,6 +15,38 @@ import type { AppConfig, AuditEvent, AuditPage, AppEnvironment, ConnectionTest, 
 
 const LS_CONFIG = 'kmaruda-laps-mock-config';
 const LS_AUDIT = 'kmaruda-laps-mock-audit';
+const LS_EMBEDDED_PROFILE = 'kmaruda-laps-mock-embedded-profile';
+
+interface EmbeddedProfileMeta {
+    profile: string | null;
+    revision: number | null;
+}
+
+function loadEmbeddedProfileMeta(): EmbeddedProfileMeta | null {
+    try {
+        const raw = localStorage.getItem(LS_EMBEDDED_PROFILE);
+        if (!raw) return null;
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === 'object' && 'profile' in parsed && 'revision' in parsed) {
+            return {
+                profile: typeof parsed.profile === 'string' ? parsed.profile : null,
+                revision: typeof parsed.revision === 'number' ? parsed.revision : null,
+            };
+        }
+        return null;
+    } catch {
+        return null;
+    }
+}
+
+export function setMockEmbeddedProfile(value: EmbeddedProfileMeta | null): void {
+    if (typeof localStorage === 'undefined') return;
+    if (value === null) {
+        localStorage.removeItem(LS_EMBEDDED_PROFILE);
+    } else {
+        localStorage.setItem(LS_EMBEDDED_PROFILE, JSON.stringify(value));
+    }
+}
 
 /** Login session lives only in tab memory (as on the backend). */
 let mockSession: { actor: string; integrated: boolean } | null = null;
@@ -339,6 +371,9 @@ export async function mockInvoke<T>(cmd: string, args?: Record<string, unknown>)
                 total: events.length,
             };
             return page as T;
+        }
+        case 'embedded_profile_meta': {
+            return loadEmbeddedProfileMeta() as T;
         }
         case 'open_audit_folder':
         case 'open_external':
