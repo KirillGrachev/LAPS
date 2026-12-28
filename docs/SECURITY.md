@@ -159,14 +159,15 @@ pruned as soon as the crate leaves the dependency graph.
 - RUSTSEC-2026-0370 (`zvariant`), RUSTSEC-2026-0371 (`zbus_names`),
   RUSTSEC-2026-0372 (`zvariant_derive`): unmaintained with no fixed release;
   OSV reports every version affected. The crates are reached only through
-  `zbus` 5.19.0, which `tauri-plugin-single-instance` and `tauri-plugin-opener`
+  `zbus` 5.19.1, which `tauri-plugin-single-instance` and `tauri-plugin-opener`
   pull in behind `cfg(target_os = "linux")`; `cargo tree -i zbus` on a Windows
   host prints nothing, so they are absent from the Windows dependency graph.
   `tauri-plugin-single-instance` 2.5.5 is already the latest stable release.
-- RUSTSEC-2024-0429 (`glib`): unsound, Linux/GTK only; not part of the Windows
-  build.
 
 These are recorded in `src-tauri/.cargo/audit.toml` (cargo-audit) and in
 `osv-scanner.toml` (OSV Scanner, applied by `.github/workflows/osv-scanner.yml`
 via `--config`). Real vulnerabilities are not excluded: they are fixed by
-dependency updates.
+dependency updates. RUSTSEC-2026-0724 (`zbus` DoS, published 2026-12-26) is
+fixed by `zbus` 5.19.1 and is not excluded. Verified 2026-12-28: `cargo audit`
+reports 0 vulnerabilities; `glib` 0.22.11 in the lockfile is unaffected by
+RUSTSEC-2024-0429 (fixed in glib 0.20.0), so no glib exception is needed.
