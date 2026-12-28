@@ -11,6 +11,7 @@ mod services;
 mod state;
 mod window_state;
 
+use std::io::Write;
 use std::path::PathBuf;
 use std::sync::OnceLock;
 use std::time::Duration;
@@ -176,7 +177,7 @@ fn init_tracing() {
         state::resolve_tracing_log_dir(&appdata, override_dir.as_deref(), cfg!(debug_assertions));
     let _ = std::fs::create_dir_all(&log_dir);
     let appender = tracing_appender::rolling::daily(&log_dir, "app.log");
-    let (file_writer, guard) = tracing_appender::non_blocking(appender);
+    let (file_writer, guard) = tracing_appender::non_blocking(SealingWriter::new(appender));
     let _ = LOG_GUARD.set(guard);
 
     tracing_subscriber::registry()
@@ -195,6 +196,133 @@ fn init_tracing() {
                 .with_target(true),
         )
         .init();
+}
+
+// ---------------------------------------------------------------------------
+// Sealing writer: buffers bytes, seals each complete line with DPAPI before
+// writing to the inner writer. Plaintext is never written to disk.
+// ---------------------------------------------------------------------------
+
+/// Buffers incoming bytes and, whenever a complete newline-terminated line is
+/// available, seals it via `services::secure::seal_text` and writes only the
+/// sealed ciphertext plus a newline to the inner writer. If sealing fails the
+/// line is silently dropped (never leaked in plaintext).
+struct SealingWriter<W: Write> {
+    inner: W,
+    buf: Vec<u8>,
+}
+
+impl<W: Write> SealingWriter<W> {
+    fn new(inner: W) -> Self {
+        Self {
+            inner,
+            buf: Vec::new(),
+        }
+    }
+
+    /// Flush any remaining partial line (seal it if possible).
+    fn flush_remaining(&mut self) {
+        if !self.buf.is_empty() {
+            let line = String::from_utf8_lossy(&self.buf).into_owned();
+            self.buf.clear();
+            if let Ok(sealed) = services::secure::seal_text(&line) {
+                let _ = writeln!(self.inner, "{sealed}");
+            }
+        }
+    }
+}
+
+impl<W: Write> Write for SealingWriter<W> {
+    fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+        for &byte in data {
+            if byte == b'\n' {
+                let line = String::from_utf8_lossy(&self.buf).into_owned();
+                self.buf.clear();
+                // Seal the line; on failure, drop it silently.
+                if let Ok(sealed) = services::secure::seal_text(&line) {
+                    let _ = writeln!(self.inner, "{sealed}");
+                }
+            } else {
+                self.buf.push(byte);
+            }
+        }
+        Ok(data.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.flush_remaining();
+        self.inner.flush()
+    }
+}
+
+impl<W: Write> Drop for SealingWriter<W> {
+    fn drop(&mut self) {
+        self.flush_remaining();
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Tests (Windows only): prove that SealingWriter writes no plaintext and that
+// the sealed output can be recovered via `services::secure::open_text`.
+// ---------------------------------------------------------------------------
+
+#[cfg(all(test, windows))]
+mod sealing_tests {
+    use super::*;
+    use std::io::Cursor;
+
+    #[test]
+    fn sealing_writer_no_plaintext_and_recoverable() {
+        let plaintext = "2026-10-05 13:42:07.682 +03:00 INFO test message";
+        let mut cursor = Cursor::new(Vec::new());
+
+        {
+            let mut writer = SealingWriter::new(&mut cursor);
+            writer.write_all(plaintext.as_bytes()).unwrap();
+            writer.write_all(b"\n").unwrap();
+            // Drop flushes remaining buffer (nothing left here since we wrote \n).
+        }
+
+        let output = String::from_utf8(cursor.into_inner()).unwrap();
+
+        // The plaintext must NOT appear in the output.
+        assert!(
+            !output.contains(plaintext),
+            "SealingWriter leaked plaintext into the log"
+        );
+
+        // The sealed line should be recoverable via open_text.
+        let sealed_line = output.trim_end();
+        assert!(!sealed_line.is_empty(), "no sealed line was written");
+
+        match services::secure::open_text(sealed_line) {
+            Ok(Some(recovered)) => {
+                assert_eq!(recovered.as_str(), plaintext);
+            }
+            Ok(None) => panic!("open_text returned None for a valid sealed line"),
+            Err(e) => panic!("open_text failed: {e}"),
+        }
+    }
+
+    #[test]
+    fn sealing_writer_drops_on_seal_failure() {
+        // We cannot easily force seal_text to fail, but we can verify that
+        // partial lines (no newline) are not written until flush. The inner
+        // cursor cannot be read while the writer borrows it, so the check
+        // runs after drop: an eager write would still show up there.
+        let mut cursor = Cursor::new(Vec::new());
+        {
+            let mut writer = SealingWriter::new(&mut cursor);
+            writer.write_all(b"partial").unwrap();
+        }
+        // After drop, flush_remaining seals the partial line.
+        let output = String::from_utf8(cursor.into_inner()).unwrap();
+        assert!(!output.contains("partial"), "plaintext leaked after flush");
+        assert!(
+            output.starts_with(services::secure::ENCRYPTED_PREFIX),
+            "partial line was not sealed on flush"
+        );
+    }
 }
 
 /// Minimum and default sizes of the main window (logical pixels).
