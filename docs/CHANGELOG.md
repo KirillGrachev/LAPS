@@ -4,6 +4,48 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.6.0] - 2026-12-29
+
+### Added
+
+- LAPS configuration and window state are encrypted at rest with a KMLAPS1
+  AES-256-GCM envelope and a DPAPI-wrapped master key; legacy plaintext and
+  KMENC1 files are migrated automatically and corrupt data is quarantined.
+- Application log lines (app.log) are sealed with DPAPI, matching the audit
+  log sealing.
+- Build-time embedded managed configuration: a Cargo feature and
+  LAPS_EMBED_CONFIG plumbing, a profile parser that rejects embedded
+  credentials, a backend overlay, a minimal profile metadata command and
+  hidden AD/Security UI in managed builds, with operator documentation
+  under docs/ and profiles/.
+
+### Fixed
+
+- The main window opens smoothly: it is revealed in a single frame once
+  ready, saved bounds and maximized state are applied before the first
+  paint, the fixed 250 ms delay is removed, and a failsafe reveals the root
+  if readiness is never signalled.
+- NSIS localization is complete: 18 languages gained BOM-less custom
+  language files carrying the Tauri messages and the previously missing
+  MULTIUSER_* strings; the original 35-language assets are unchanged.
+- The password eye toggle keeps a stable box in both states.
+- The CAPS LOCK indicator is removed from the authentication screen.
+- The 35-language list no longer scrolls on hover; keyboard scrolling and
+  all 35 options still work.
+
+### Security
+
+- The zbus RustSec advisory (RUSTSEC-2026-0724) is resolved by updating
+  zbus and zbus_macros to 5.19.1; the dated audit/OSV metadata is refreshed
+  and the obsolete glib ignore is removed.
+
+### Internal
+
+- tokio updated from 1.54.2 to 1.55.0.
+- globals updated from 17.15.0 to 17.15.1.
+- The google/osv-scanner-action reusable workflow is updated from 2.8.0 to
+  2.8.1.
+
 ## [2.5.1] - 2026-12-27
 
 ### Fixed
