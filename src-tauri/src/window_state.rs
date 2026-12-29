@@ -9,8 +9,6 @@ use std::fs;
 use std::io::Write;
 use std::path::PathBuf;
 
-use std::time::Duration;
-
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager, PhysicalPosition, PhysicalSize, WebviewWindow, Window};
 
@@ -26,9 +24,6 @@ const MIN_WIDTH: u32 = 900;
 const MIN_HEIGHT: u32 = 680;
 const MAXIMIZE_MARGIN_X: u32 = 32;
 const MAXIMIZE_MARGIN_Y: u32 = 80;
-const MAXIMIZE_POLL_ATTEMPTS: usize = 70;
-const MAXIMIZE_SETTLE_MS: u64 = 120;
-const POLL_INTERVAL_MS: u64 = 100;
 
 /// Path of the window state file next to `config.json`.
 fn window_state_path(config_dir: &std::path::Path) -> PathBuf {
@@ -375,48 +370,39 @@ pub fn track(window: &Window) {
     );
 }
 
-/// Restores normal bounds before the window is shown.
-/// Returns `Ok(true)` if the window must be maximized after being shown.
-/// Returns `Ok(false)` if maximizing is not needed. Returns `Err`
-/// on an explicit read or parse error of `window.json`. A missing file
-/// is `Ok(false)`, not an error.
-pub fn restore(app: &AppHandle) -> Result<bool, String> {
+/// Applies the saved normal bounds and the saved maximize state before the
+/// window is shown, so the window never jumps in size after appearing.
+/// Returns `Err` on an explicit read or parse error of `window.json`. A
+/// missing file is `Ok(())`, not an error. A failed maximize is logged and
+/// does not abort the restore.
+pub fn restore(app: &AppHandle) -> Result<(), String> {
     let Some(window) = app.get_webview_window(crate::MAIN_WINDOW) else {
-        return Ok(false);
+        return Ok(());
     };
     let Some(state) = app.try_state::<AppState>() else {
-        return Ok(false);
+        return Ok(());
     };
     let path = window_state_path(&state.config_dir);
+    // First launch: no saved state yet, keep the builder defaults instead
+    // of surfacing a read error.
+    if !path.exists() {
+        return Ok(());
+    }
     let saved = load_saved_state(&path)?;
     let monitors = collect_monitor_rects(&window);
     let Some(plan) = resolve_restore_plan(&saved, &monitors) else {
-        return Ok(false);
+        return Ok(());
     };
 
     let normal = apply_restore_plan(&window, plan);
 
     remember(app, normal);
-    Ok(saved.maximized)
-}
-
-/// Maximizes the window only after it is actually shown.
-pub fn maximize_after_show(app: AppHandle) {
-    tauri::async_runtime::spawn(async move {
-        let Some(window) = app.get_webview_window(crate::MAIN_WINDOW) else {
-            return;
-        };
-        for _ in 0..MAXIMIZE_POLL_ATTEMPTS {
-            if window.is_visible().unwrap_or(false) {
-                tokio::time::sleep(Duration::from_millis(MAXIMIZE_SETTLE_MS)).await;
-                if let Err(error) = window.maximize() {
-                    tracing::warn!(%error, "не удалось развернуть окно после показа");
-                }
-                return;
-            }
-            tokio::time::sleep(Duration::from_millis(POLL_INTERVAL_MS)).await;
+    if saved.maximized {
+        if let Err(error) = window.maximize() {
+            tracing::warn!(%error, "не удалось развернуть окно до показа");
         }
-    });
+    }
+    Ok(())
 }
 
 /// Saves the state on a normal window close. Encrypts with crypto module.
@@ -658,6 +644,61 @@ mod tests {
             }
             _ => panic!("развёрнутое окно должно давать FallbackWithCenter"),
         }
+    }
+
+    #[test]
+    fn maximized_flag_survives_normal_saved_bounds() {
+        // `save()` stores the last normal bounds while the window is
+        // maximized, so maximized=true can arrive with bounds that do not
+        // look maximized. The plan must still restore the saved bounds;
+        // `restore` maximizes on top of whatever plan was applied.
+        let saved = SavedWindowState {
+            width: 980,
+            height: 720,
+            x: 100,
+            y: 100,
+            maximized: true,
+        };
+        let monitors = [MonitorRect {
+            x: 0,
+            y: 0,
+            width: 1920,
+            height: 1080,
+        }];
+        match resolve_restore_plan(&saved, &monitors) {
+            Some(RestorePlan::SavedWithSavedPosition {
+                width,
+                height,
+                x,
+                y,
+            }) => {
+                assert_eq!(width, 980);
+                assert_eq!(height, 720);
+                assert_eq!(x, 100);
+                assert_eq!(y, 100);
+            }
+            _ => panic!("maximized=true с обычными границами должен давать SavedWithSavedPosition"),
+        }
+    }
+
+    #[test]
+    fn below_minimum_bounds_skip_restore_even_when_maximized() {
+        // Untrusted (too small) saved bounds abort the whole restore, even
+        // with maximized=true: the window keeps its builder defaults.
+        let saved = SavedWindowState {
+            width: 800,
+            height: 600,
+            x: 0,
+            y: 0,
+            maximized: true,
+        };
+        let monitors = [MonitorRect {
+            x: 0,
+            y: 0,
+            width: 1920,
+            height: 1080,
+        }];
+        assert!(resolve_restore_plan(&saved, &monitors).is_none());
     }
 
     #[test]

@@ -152,12 +152,19 @@ export default function App() {
         document.addEventListener('contextmenu', handleContextMenu, { capture: true });
         document.addEventListener('mousedown', handleMouseDown);
 
-        const showTimer = setTimeout(() => {
-            void system.showMainWindow();
-        }, 250);
+        // Wait two frames after mount so the first paint is committed before
+        // the reveal handshake runs; showMainWindow itself is idempotent.
+        let firstFrame = 0;
+        let secondFrame = 0;
+        firstFrame = requestAnimationFrame(() => {
+            secondFrame = requestAnimationFrame(() => {
+                void system.showMainWindow();
+            });
+        });
 
         return () => {
-            clearTimeout(showTimer);
+            cancelAnimationFrame(firstFrame);
+            cancelAnimationFrame(secondFrame);
             document.removeEventListener('keydown', handleKeyDown);
             document.removeEventListener('wheel', handleWheel);
             document.removeEventListener('dragstart', handleDragStart);

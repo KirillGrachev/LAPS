@@ -13,11 +13,23 @@ function revealRoot() {
     document.body.classList.add('app-revealed');
 }
 
+/** The reveal handshake must run exactly once, no matter how often it is called. */
+let mainWindowShown = false;
+
+/** Resolve on the next animation frame so the revealed DOM is painted before show(). */
+function nextFrame() {
+    return new Promise<void>((resolve) => {
+        requestAnimationFrame(() => resolve());
+    });
+}
+
 export const system = {
     isTauri: () => typeof window !== 'undefined' && Boolean(window.__TAURI_INTERNALS__ || window.__TAURI__),
 
     /** Show the main window (called by the frontend after hydration). */
     showMainWindow: async () => {
+        if (mainWindowShown) return;
+        mainWindowShown = true;
         if (!system.isTauri()) {
             revealRoot();
             return;
@@ -25,10 +37,11 @@ export const system = {
         try {
             const { getCurrentWindow } = await import('@tauri-apps/api/window');
             const win = getCurrentWindow();
-            await win.show();
-            // Reveal only after show() resolves so the fade is actually
-            // painted while the window is visible.
+            // Reveal while the window is still hidden, wait one frame so the
+            // fade starts from painted content, then show and focus.
             revealRoot();
+            await nextFrame();
+            await win.show();
             await win.setFocus();
         } catch (e) {
             console.warn('Window show failed', e);

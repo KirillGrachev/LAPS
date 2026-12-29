@@ -68,6 +68,27 @@
         "uninstallerHeaderImage": "installer/header.bmp",
         "sidebarImage": "installer/sidebar.bmp",
         "installerHooks": "installer/hooks.nsh",
+        "customLanguageFiles": {
+          "Belarusian": "installer/nsis/native/Belarusian.nsh",
+          "Czech": "installer/nsis/native/Czech.nsh",
+          "Danish": "installer/nsis/native/Danish.nsh",
+          "Armenian": "installer/nsis/native/Armenian.nsh",
+          "Slovak": "installer/nsis/native/Slovak.nsh",
+          "Slovenian": "installer/nsis/native/Slovenian.nsh",
+          "Greek": "installer/nsis/native/Greek.nsh",
+          "Estonian": "installer/nsis/native/Estonian.nsh",
+          "Finnish": "installer/nsis/native/Finnish.nsh",
+          "Irish": "installer/nsis/native/Irish.nsh",
+          "Croatian": "installer/nsis/native/Croatian.nsh",
+          "Hungarian": "installer/nsis/native/Hungarian.nsh",
+          "Georgian": "installer/nsis/native/Georgian.nsh",
+          "Lithuanian": "installer/nsis/native/Lithuanian.nsh",
+          "Latvian": "installer/nsis/native/Latvian.nsh",
+          "Romanian": "installer/nsis/native/Romanian.nsh",
+          "Uzbek": "installer/nsis/native/Uzbek.nsh",
+          "Bulgarian": "installer/nsis/native/Bulgarian.nsh"
+        },
+
         "languages": [
           "Belarusian",
           "Bulgarian",
