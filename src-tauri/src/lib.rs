@@ -72,13 +72,9 @@ pub fn run() {
                 "запуск KMAruda LAPS (native LDAP)"
             );
 
-            let should_maximize = match window_state::restore(app.handle()) {
-                Ok(value) => value,
-                Err(error) => {
-                    tracing::warn!(%error, "не удалось восстановлить состояние окна");
-                    false
-                }
-            };
+            if let Err(error) = window_state::restore(app.handle()) {
+                tracing::warn!(%error, "не удалось восстановлить состояние окна");
+            }
             sanitize_main_window_size(app);
             if let Some(window) = app.get_webview_window(MAIN_WINDOW) {
                 let native = window.as_ref().window();
@@ -86,9 +82,6 @@ pub fn run() {
             }
             harden_main_webview(app);
             set_main_window_icon(app);
-            if should_maximize {
-                window_state::maximize_after_show(app.handle().clone());
-            }
             spawn_window_failsafe(app.handle().clone());
 
             Ok(())
@@ -490,11 +483,14 @@ fn spawn_window_failsafe(app: AppHandle) {
             match window.is_visible() {
                 Ok(false) => {
                     warn!("фронтенд не показал окно за 6 секунд - показываю принудительно");
+                    // Flip the reveal class before showing: the root stays
+                    // opacity 0 until revealed, so showing first would flash
+                    // an invisible window. `classList.add` is idempotent.
+                    let _ = window.eval("document.body.classList.add('app-revealed')");
                     let _ = window.show();
                     let _ = window.set_focus();
-                    // The frontend never signalled readiness, so flip the
-                    // reveal class directly; otherwise the forced show stays
-                    // invisible (root opacity 0 until revealed).
+                    // Safety net: if the page was still loading when the eval
+                    // above ran, apply the class again after the show.
                     let _ = window.eval("document.body.classList.add('app-revealed')");
                 }
                 Ok(true) => {}
