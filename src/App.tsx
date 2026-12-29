@@ -2,7 +2,7 @@ import { useState, useEffect, lazy, Suspense } from 'react';
 import { Toaster } from 'sonner';
 import { MotionConfig } from 'motion/react';
 import { ThemeProvider, useTheme } from './context/ThemeContext';
-import { ConfigProvider } from './context/ConfigContext';
+import { ConfigProvider, useConfig } from './context/ConfigContext';
 import { SearchProvider } from './context/SearchContext';
 import { SessionProvider, useSession } from './context/SessionContext';
 import { I18nProvider, useTranslation } from './i18n/index.tsx';
@@ -124,10 +124,40 @@ function MainApp() {
 }
 
 /**
+ * Reveals the window only after the config is loaded and the saved theme
+ * has been applied, so the first paint already has the correct colors.
+ * The window starts hidden; the backend has a fallback timer in case
+ * this gate never runs.
+ */
+export function WindowRevealGate() {
+    const { isLoaded } = useConfig();
+    const { themeReady } = useTheme();
+
+    useEffect(() => {
+        if (!isLoaded || !themeReady) return;
+
+        // Wait two frames so the themed DOM is committed before the reveal
+        // handshake runs; showMainWindow itself is idempotent.
+        let firstFrame = 0;
+        let secondFrame = 0;
+        firstFrame = requestAnimationFrame(() => {
+            secondFrame = requestAnimationFrame(() => {
+                void system.showMainWindow();
+            });
+        });
+
+        return () => {
+            cancelAnimationFrame(firstFrame);
+            cancelAnimationFrame(secondFrame);
+        };
+    }, [isLoaded, themeReady]);
+
+    return null;
+}
+
+/**
  * App wrapper: disables webview browser behaviors (it is a product,
- * not a website: Ctrl+R/F5/zoom, dragging, context menu, middle-click autoscroll)
- * and shows the window after hydration (the window starts hidden;
- * the backend has a fallback timer in case JS fails).
+ * not a website: Ctrl+R/F5/zoom, dragging, context menu, middle-click autoscroll).
  */
 export default function App() {
     useEffect(() => {
@@ -152,19 +182,7 @@ export default function App() {
         document.addEventListener('contextmenu', handleContextMenu, { capture: true });
         document.addEventListener('mousedown', handleMouseDown);
 
-        // Wait two frames after mount so the first paint is committed before
-        // the reveal handshake runs; showMainWindow itself is idempotent.
-        let firstFrame = 0;
-        let secondFrame = 0;
-        firstFrame = requestAnimationFrame(() => {
-            secondFrame = requestAnimationFrame(() => {
-                void system.showMainWindow();
-            });
-        });
-
         return () => {
-            cancelAnimationFrame(firstFrame);
-            cancelAnimationFrame(secondFrame);
             document.removeEventListener('keydown', handleKeyDown);
             document.removeEventListener('wheel', handleWheel);
             document.removeEventListener('dragstart', handleDragStart);
@@ -178,6 +196,7 @@ export default function App() {
             <I18nProvider>
                 <ConfigProvider>
                     <ThemeProvider>
+                        <WindowRevealGate />
                         <SessionProvider>
                             <SearchProvider>
                                 <MotionConfig reducedMotion="user">
