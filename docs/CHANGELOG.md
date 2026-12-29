@@ -4,6 +4,19 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.6.1] - 2026-12-29
+
+### Fixed
+
+- The main window no longer flashes white or light on startup: the saved
+  theme is cached and applied before React paints, and the single window
+  reveal is gated on loaded configuration plus the first themed paint.
+- The audit skeleton matches the loaded row count and the pinned row and
+  line geometry, so the table no longer crawls or shifts when data
+  arrives.
+- The refresh icon spin rotates with a smooth requestAnimationFrame
+  ease-in/ease-out and stays upright under prefers-reduced-motion.
+
 ## [2.6.0] - 2026-12-29
 
 ### Added

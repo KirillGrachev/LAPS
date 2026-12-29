@@ -6,13 +6,46 @@ interface ThemeContextType {
     theme: Theme;
     resolvedTheme: 'light' | 'dark';
     previewTheme: (theme: Theme) => void;
+    /** True once the saved theme has been applied at least once. */
+    themeReady: boolean;
 }
 
 const ThemeContext = createContext<ThemeContextType | undefined>(undefined);
 
+export const THEME_CACHE_KEY = 'kmaruda-laps-theme';
+
 function resolveTheme(theme: Theme): 'light' | 'dark' {
     if (theme !== 'system') return theme === 'dark' ? 'dark' : 'light';
     return window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+}
+
+export function readCachedTheme(): 'light' | 'dark' | null {
+    try {
+        const cached = window.localStorage.getItem(THEME_CACHE_KEY);
+        return cached === 'dark' || cached === 'light' ? cached : null;
+    } catch {
+        return null;
+    }
+}
+
+export function cacheResolvedTheme(resolved: 'light' | 'dark') {
+    try {
+        window.localStorage.setItem(THEME_CACHE_KEY, resolved);
+    } catch {
+        // Storage may be unavailable; the cache is only a startup optimization.
+    }
+}
+
+/**
+ * Applies the cached theme (or the OS preference when nothing is cached)
+ * synchronously before React renders, so a dark session never flashes light.
+ */
+export function applyThemeBootstrap(): 'light' | 'dark' {
+    const resolved = readCachedTheme() ?? resolveTheme('system');
+    const root = window.document.documentElement;
+    root.classList.toggle('dark', resolved === 'dark');
+    root.style.colorScheme = resolved;
+    return resolved;
 }
 
 /**
@@ -23,6 +56,7 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
     const { config, isLoaded } = useConfig();
     const theme = config.theme;
     const [resolvedTheme, setResolvedTheme] = useState<'light' | 'dark'>('light');
+    const [themeReady, setThemeReady] = useState(false);
     const isInitialMount = useRef(true);
     const transitionTimer = useRef<number | undefined>(undefined);
 
@@ -33,6 +67,9 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
         setResolvedTheme(nextResolved);
         root.classList.add('theme-transitioning');
         root.classList.toggle('dark', nextResolved === 'dark');
+        root.style.colorScheme = nextResolved;
+        cacheResolvedTheme(nextResolved);
+        setThemeReady(true);
         window.clearTimeout(transitionTimer.current);
         transitionTimer.current = window.setTimeout(() => root.classList.remove('theme-transitioning'), 500);
     };
@@ -45,6 +82,8 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
             const currentResolved = resolveTheme(theme);
 
             setResolvedTheme(currentResolved);
+            cacheResolvedTheme(currentResolved);
+            setThemeReady(true);
 
             const isChanging = (currentResolved === 'dark') !== root.classList.contains('dark');
             if (isChanging && !isInitialMount.current) {
@@ -58,6 +97,7 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
             } else {
                 root.classList.remove('dark');
             }
+            root.style.colorScheme = currentResolved;
         };
 
         updateTheme();
@@ -76,7 +116,11 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
     // forever after the config is saved).
     useEffect(() => () => window.clearTimeout(transitionTimer.current), []);
 
-    return <ThemeContext.Provider value={{ theme, resolvedTheme, previewTheme }}>{children}</ThemeContext.Provider>;
+    return (
+        <ThemeContext.Provider value={{ theme, resolvedTheme, previewTheme, themeReady }}>
+            {children}
+        </ThemeContext.Provider>
+    );
 }
 
 export function useTheme() {

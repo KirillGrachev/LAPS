@@ -1,10 +1,10 @@
-import { useLayoutEffect, useRef } from 'react';
+import { useEffect, useLayoutEffect, useRef } from 'react';
 import { RefreshCw, FolderOpen, CheckCircle2, XCircle, ScrollText } from '../ui/icons';
 import { PageLayout } from '../ui/PageLayout';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '../ui/Table';
 import { useTranslation } from '../../i18n/index.tsx';
 import { isTestModeActive } from '../../lib/ipc';
-import { useAuditLogs } from '../../hooks/useAuditLogs';
+import { AUDIT_PAGE_SIZE, useAuditLogs } from '../../hooks/useAuditLogs';
 import { formatLogTime } from '../../lib/format';
 import type { AuditAction } from '../../types';
 
@@ -26,12 +26,16 @@ function actionClasses(action: AuditAction, code: string): string {
     }
 }
 
-/** Skeleton rows: keep the same height as data rows to avoid layout jumps. */
-function SkeletonRows() {
+const SPIN_SPEED = 360;
+const SPIN_RAMP_MS = 250;
+const SPIN_STOP_MS = 350;
+
+/** Skeleton rows: same row count and row height as data rows to avoid layout jumps. */
+function SkeletonRows({ count }: { count: number }) {
     return (
         <>
-            {Array.from({ length: 10 }, (_, index) => (
-                <TableRow key={index} className="h-[62px]" aria-hidden="true">
+            {Array.from({ length: count }, (_, index) => (
+                <TableRow key={index} className="h-[58px]" aria-hidden="true">
                     <TableCell>
                         <span className="block h-3 w-24 animate-pulse rounded bg-muted-foreground/15" />
                     </TableCell>
@@ -60,6 +64,14 @@ export function AuditTab() {
     const pendingScrollTop = useRef<number | null>(null);
     const wasLoading = useRef(false);
 
+    const iconRef = useRef<HTMLSpanElement>(null);
+    const phaseRef = useRef<'idle' | 'spinning' | 'stopping'>('idle');
+    const angleRef = useRef(0);
+    const rampStartRef = useRef(0);
+    const stopStartRef = useRef(0);
+    const stopFromRef = useRef(0);
+    const stopToRef = useRef(0);
+
     /** Page changes should not reset the log scroll position. */
     const goToPage = (index: number) => {
         pendingScrollTop.current = scrollRef.current?.scrollTop ?? null;
@@ -77,6 +89,62 @@ export function AuditTab() {
         }
         wasLoading.current = false;
     }, [isLoading, page]);
+
+    // Driven by rAF instead of the built-in spin animation so the refresh icon
+    // ramps up from rest and eases down to an upright angle instead of snapping.
+    useEffect(() => {
+        const el = iconRef.current;
+        if (!el) return;
+
+        if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+            el.style.transform = 'rotate(0deg)';
+            return;
+        }
+
+        let raf = 0;
+        let last: number | null = null;
+
+        const frame = (now: number) => {
+            const dt = last === null ? 0 : Math.min(now - last, 64);
+            last = now;
+
+            if (phaseRef.current === 'spinning') {
+                const t = Math.min((now - rampStartRef.current) / SPIN_RAMP_MS, 1);
+                angleRef.current += SPIN_SPEED * t * t * (dt / 1000);
+                el.style.transform = `rotate(${angleRef.current}deg)`;
+            } else {
+                const t = Math.min((now - stopStartRef.current) / SPIN_STOP_MS, 1);
+                const eased = 1 - (1 - t) ** 3;
+                angleRef.current = stopFromRef.current + (stopToRef.current - stopFromRef.current) * eased;
+                el.style.transform = `rotate(${angleRef.current}deg)`;
+                if (t >= 1) {
+                    phaseRef.current = 'idle';
+                    return;
+                }
+            }
+
+            raf = requestAnimationFrame(frame);
+        };
+
+        if (isLoading) {
+            if (phaseRef.current !== 'spinning') {
+                phaseRef.current = 'spinning';
+                rampStartRef.current = performance.now();
+            }
+        } else if (phaseRef.current === 'spinning') {
+            phaseRef.current = 'stopping';
+            stopFromRef.current = angleRef.current;
+            const upright = Math.ceil(angleRef.current / 360) * 360;
+            stopToRef.current = upright > angleRef.current ? upright : upright + 360;
+            stopStartRef.current = performance.now();
+        } else {
+            return;
+        }
+
+        raf = requestAnimationFrame(frame);
+
+        return () => cancelAnimationFrame(raf);
+    }, [isLoading]);
 
     const visiblePages =
         totalPages <= 7
@@ -106,7 +174,9 @@ export function AuditTab() {
                         onClick={() => void refresh()}
                         className="inline-flex h-[34px] items-center gap-2 rounded-[12px] border border-border bg-surface px-3.5 text-[13px] font-semibold text-foreground transition-colors hover:bg-surface-hover"
                     >
-                        <RefreshCw size={16} className={isLoading ? 'animate-spin' : ''} />
+                        <span ref={iconRef} className="inline-flex shrink-0">
+                            <RefreshCw size={16} />
+                        </span>
                         {t('audit.refreshBtn')}
                     </button>
                     <button
@@ -152,7 +222,7 @@ export function AuditTab() {
                         </TableHeader>
                         <TableBody>
                             {isLoading ? (
-                                <SkeletonRows />
+                                <SkeletonRows count={logs.length || AUDIT_PAGE_SIZE} />
                             ) : logs.length === 0 ? (
                                 <TableRow>
                                     <TableCell colSpan={5} className="h-[360px] p-0">
@@ -171,7 +241,7 @@ export function AuditTab() {
                                     return (
                                         <TableRow
                                             key={`${event.ts}-${index}`}
-                                            className="h-[43px]"
+                                            className="h-[58px]"
                                             title={event.details ?? undefined}
                                         >
                                             <TableCell
@@ -194,10 +264,10 @@ export function AuditTab() {
                                                 </span>
                                             </TableCell>
                                             <TableCell className="font-mono font-bold text-ui-label">
-                                                <div className="truncate uppercase" title={event.target}>
+                                                <div className="truncate uppercase leading-[20px]" title={event.target}>
                                                     {event.target}
                                                 </div>
-                                                <div className="truncate text-ui-xs text-muted-foreground">
+                                                <div className="truncate text-ui-xs text-muted-foreground leading-[18px]">
                                                     {event.flavor
                                                         ? (flavorLabels[event.flavor] ?? event.flavor)
                                                         : t('common.unknown')}
