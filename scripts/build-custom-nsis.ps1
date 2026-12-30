@@ -2,7 +2,9 @@
 param(
     [string]$RepoRoot,
     [ValidateSet('release', 'debug')]
-    [string]$Configuration = 'release'
+    [string]$Configuration = 'release',
+    [string]$CompilerLogPath,
+    [string]$BootstrapperPath
 )
 
 $ErrorActionPreference = 'Stop'
@@ -128,7 +130,15 @@ function Resolve-NsisTools {
     throw 'makensis.exe was not found in the pinned Tauri tool directories.'
 }
 
-$nsisDir = Resolve-NsisTools
+$toolSource = Resolve-NsisTools
+# Copy the complete NSIS toolset into this build's private generated directory.
+# Neither stock language assets nor tool cache files outside the build are overwritten.
+$nsisDir = Join-Path $nsisRoot 'isolated-nsis-tools'
+if (Test-Path -LiteralPath $nsisDir) { throw 'Isolated NSIS tools already exist; use a clean generated bundle.' }
+Copy-Item -LiteralPath $toolSource -Destination $nsisDir -Recurse
+if (-not (Test-Path -LiteralPath (Join-Path $nsisDir 'makensis.exe'))) { throw 'Isolated NSIS tool copy missing makensis.exe.' }
+if (-not $CompilerLogPath) { $CompilerLogPath = Join-Path $nsisRoot 'custom-nsis.log' }
+if (Test-Path -LiteralPath $CompilerLogPath) { throw 'Compiler evidence already exists.' }
 $makensis = Join-Path $nsisDir 'makensis.exe'
 $contribLanguages = Join-Path $nsisDir 'Contrib/Language files'
 
@@ -180,6 +190,15 @@ foreach ($name in $muiOverrideNames) {
 }
 
 $content = Get-Content -Raw -Encoding UTF8 $installer
+if ($BootstrapperPath) {
+    $expectedBootstrapper = Join-Path $nsisRoot 'MicrosoftEdgeWebview2Setup.exe'
+    if ([IO.Path]::GetFullPath($BootstrapperPath) -ine [IO.Path]::GetFullPath($expectedBootstrapper) -or -not (Test-Path -LiteralPath $BootstrapperPath)) {
+        throw 'Bootstrapper must be the verified private copy in the generated NSIS directory.'
+    }
+    $pattern = '(?m)^!define WEBVIEW2BOOTSTRAPPERPATH "[^"\r\n]+"'
+    if ([regex]::Matches($content, $pattern).Count -ne 1) { throw 'Unexpected generated bootstrapper define.' }
+    $content = [regex]::Replace($content, $pattern, [System.Text.RegularExpressions.MatchEvaluator]{param($match) "!define WEBVIEW2BOOTSTRAPPERPATH `"$BootstrapperPath`""})
+}
 $installerBytes = [System.IO.File]::ReadAllBytes($installer)
 $installerHasBom =
     $installerBytes.Length -ge 3 -and
@@ -197,7 +216,51 @@ if ($content -match '!insertmacro MUI_LANGUAGE "Azerbaijani"') {
 $customLanguageBlocks = ($customLanguageNames | ForEach-Object {
     "!insertmacro MUI_LANGUAGE `"$_`"`r`nLangString choowHowToInstall 0 `"`""
 }) -join "`r`n"
-$messageIncludes = ($messageLanguageNames | ForEach-Object { "!include `"$(Join-Path $nsisRoot "$_.nsh")`"" }) -join "`r`n"
+# Recent Tauri templates already include the stock message files. Reuse an
+# existing include exactly once; append only a missing include (custom or older
+# Tauri stock). Refuse a duplicate or an unexpected path for the same language.
+$existingIncludes = [regex]::Matches($content, '(?mi)^[ \t]*!include[ \t]+(?:"([^"\r\n]+)"|([^ \t\r\n]+))')
+$missingMessageIncludes = foreach ($name in $messageLanguageNames) {
+    $expectedName = "$name.nsh"
+    $expectedPath = Join-Path $nsisRoot $expectedName
+    $matching = @($existingIncludes | ForEach-Object {
+        $includePath = if ($_.Groups[1].Success) { $_.Groups[1].Value } else { $_.Groups[2].Value }
+        if ([IO.Path]::GetFileName($includePath) -ieq $expectedName) { $includePath }
+    })
+    if ($matching.Count -gt 1) { throw "Duplicate generated message include: $expectedName" }
+    if ($matching.Count -eq 1) {
+        $resolved = if ([IO.Path]::IsPathRooted($matching[0])) { [IO.Path]::GetFullPath($matching[0]) } else { [IO.Path]::GetFullPath((Join-Path $nsisRoot $matching[0])) }
+        if ($resolved -ine [IO.Path]::GetFullPath($expectedPath)) { throw "Unexpected generated message include: $($matching[0])" }
+    } else {
+        "!include `"$expectedPath`""
+    }
+}
+$messageIncludes = $missingMessageIncludes -join "`r`n"
+
+# Bulgarian stock messages also define the five MULTIUSER strings supplied by
+# the localized MUI override. Drop only exact byte-equivalent string values
+# from the generated message file; any disagreement must fail the build.
+$bulgarian = Join-Path $nsisRoot 'Bulgarian.nsh'
+$override = Join-Path $languageSource 'mui-overrides/Bulgarian.nsh'
+$bulgarianBytes = [IO.File]::ReadAllBytes($bulgarian)
+$bulgarianBom = $bulgarianBytes.Length -ge 3 -and $bulgarianBytes[0] -eq 239 -and $bulgarianBytes[1] -eq 187 -and $bulgarianBytes[2] -eq 191
+$bulgarianText = Get-Content -LiteralPath $bulgarian -Raw -Encoding UTF8
+$overrideText = Get-Content -LiteralPath $override -Raw -Encoding UTF8
+$duplicatePattern = '(?m)^LangString[ \t]+(MULTIUSER_\w+)[ \t]+\$\{LANG_BULGARIAN\}[ \t]+([^\r\n]+)\r?\n?'
+$duplicates = [regex]::Matches($bulgarianText, $duplicatePattern)
+foreach ($duplicate in $duplicates) {
+    $key = $duplicate.Groups[1].Value
+    $expected = $duplicate.Groups[2].Value
+    $pattern = '(?m)^[ \t]*\$\{LangFileString\}[ \t]+' + [regex]::Escape($key) + '[ \t]+([^\r\n]+)$'
+    $definition = [regex]::Matches($overrideText, $pattern)
+    if ($definition.Count -ne 1 -or $definition[0].Groups[1].Value.TrimEnd("`r") -cne $expected) {
+        throw "Conflicting Bulgarian MULTIUSER string: $key"
+    }
+}
+if ($duplicates.Count -gt 0) {
+    $deduplicated = [regex]::Replace($bulgarianText, $duplicatePattern, '')
+    [IO.File]::WriteAllText($bulgarian, $deduplicated, [Text.UTF8Encoding]::new($bulgarianBom))
+}
 
 $patched = $content.Replace(
     $marker,
@@ -210,9 +273,12 @@ foreach ($name in $customLanguageNames) {
     }
 }
 foreach ($name in $messageLanguageNames) {
-    if (-not $patched.Contains("!include `"$(Join-Path $nsisRoot "$name.nsh")`"")) {
-        throw "Failed to add the Tauri strings include for $name to the NSIS script."
-    }
+    $includeMatches = [regex]::Matches($patched, '(?mi)^[ \t]*!include[ \t]+(?:"([^"\r\n]+)"|([^ \t\r\n]+))')
+    $count = @($includeMatches | Where-Object {
+        $includePath = if ($_.Groups[1].Success) { $_.Groups[1].Value } else { $_.Groups[2].Value }
+        [IO.Path]::GetFileName($includePath) -ieq "$name.nsh"
+    }).Count
+    if ($count -ne 1) { throw "Expected exactly one Tauri strings include for $name; got $count." }
 }
 
 $output = Join-Path $bundleDir "${assetProduct}_${version}_x64-setup.exe"
@@ -290,10 +356,13 @@ if ($hasBom) {
 
 Push-Location $nsisRoot
 $previousErrorActionPreference = $ErrorActionPreference
+$previousNsisDir = $env:NSISDIR
 try {
+    $env:NSISDIR = $nsisDir
     $ErrorActionPreference = 'Continue'
     $makensisOutput = @(& $makensis /V2 '/INPUTCHARSET' 'UTF8' $patchedPath 2>&1)
     $makensisExitCode = $LASTEXITCODE
+    [IO.File]::WriteAllLines($CompilerLogPath, [string[]]@($makensisOutput | ForEach-Object { [string]$_ }), [Text.UTF8Encoding]::new($false))
 
     foreach ($line in $makensisOutput) {
         Write-Host ([string]$line)
@@ -306,7 +375,9 @@ try {
     $fatalPatterns = @(
         'is not set in language table',
         'is missing, using fallback',
-        'warning 6040'
+        'warning 6040',
+        'warning 6030',
+        'set multiple times for'
     )
     $offendingLines = @()
     foreach ($line in $makensisOutput) {
@@ -323,6 +394,7 @@ try {
     }
 }
 finally {
+    $env:NSISDIR = $previousNsisDir
     $ErrorActionPreference = $previousErrorActionPreference
     Pop-Location
 }

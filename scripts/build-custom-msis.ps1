@@ -84,7 +84,7 @@ try {
 
         $output = Join-Path $bundleDir "${assetProduct}_${version}_x64_$locale.msi"
         if (Test-Path $output) {
-            Remove-Item -Force $output
+            throw "Custom MSI already exists: $output"
         }
 
         $lightArgs = @(
@@ -125,7 +125,8 @@ if (-not $unifiedSource) {
     throw "English Tauri MSI not found in $bundleDir"
 }
 $unifiedOutput = Join-Path $bundleDir "${assetProduct}_${version}_x64_unified.msi"
-Copy-Item -Force $unifiedSource.FullName $unifiedOutput
+if (Test-Path -LiteralPath $unifiedOutput) { throw "Unified MSI already exists: $unifiedOutput" }
+Copy-Item -LiteralPath $unifiedSource.FullName -Destination $unifiedOutput
 if (-not (Test-Path $unifiedOutput)) {
     throw "Unified MSI was not produced: $unifiedOutput"
 }

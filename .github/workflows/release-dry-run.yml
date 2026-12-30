@@ -1,0 +1,67 @@
+name: Release dry run
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: release-dry-run-${{ github.repository }}
+  cancel-in-progress: false
+
+jobs:
+  version:
+    name: Verify exact main
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: 22
+      - run: node scripts/check-version.mjs
+      - name: Verify current successful main checks without requiring a tag
+        run: node scripts/check-release.mjs --dry-run --require-new-release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  windows:
+    name: Verify Windows release assets
+    needs: [version]
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+      - name: Build and verify exact assets without publishing
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          node scripts/check-release.mjs --dry-run --require-new-release
+          git diff --exit-code HEAD --
+          New-Item -ItemType Directory -Path artifacts/sbom | Out-Null
+          npm sbom --sbom-format cyclonedx | Set-Content -LiteralPath artifacts/sbom/npm.cdx.json -Encoding utf8
+          ./scripts/package-windows-release.ps1 -SbomPath artifacts/sbom/npm.cdx.json
+          git diff --exit-code HEAD --
+          node scripts/check-release.mjs --dry-run --require-new-release
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: verified-windows-release-assets
+          path: |
+            artifacts/release
+            artifacts/release-evidence
+          if-no-files-found: error

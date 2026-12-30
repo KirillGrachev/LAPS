@@ -1,19 +1,18 @@
 name: Release
 
-# Builds the release when a v* tag is pushed (the tag must match the version in
-# package.json / tauri.conf.json / Cargo.toml) or manually through "Run workflow".
+# Only the stable version tag of exact current main may publish.
 on:
   push:
-    tags:
-      - 'v*'
+    tags: ['v*']
   workflow_dispatch:
 
 concurrency:
-  group: release-${{ github.ref }}
+  group: release-${{ github.repository }}
   cancel-in-progress: false
 
 permissions:
-  contents: write
+  contents: read
+  actions: read
 
 jobs:
   version:
@@ -22,181 +21,79 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: 22
       - name: Version consistency
         run: node scripts/check-version.mjs
-      - name: Tag matches the version
-        if: startsWith(github.ref, 'refs/tags/')
-        shell: bash
-        run: |
-          version=$(node -p "require('./package.json').version")
-          if [ "v${version}" != "${GITHUB_REF_NAME}" ]; then
-            echo "::error::Tag ${GITHUB_REF_NAME} does not match package version v${version}"
-            exit 1
-          fi
-
-  sbom:
-    name: Software bill of materials
-    needs: [version]
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
-        with:
-          node-version: 22
-          cache: npm
-      - name: Install dependencies
-        run: npm ci
-      - name: Generate CycloneDX SBOM
-        run: |
-          mkdir -p artifacts/sbom
-          npm sbom --sbom-format cyclonedx > artifacts/sbom/npm.cdx.json
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        with:
-          name: sbom
-          path: artifacts/sbom
-          if-no-files-found: error
+      - name: Verify exact tag, main checks and packaging dry run
+        run: node scripts/check-release.mjs --require-new-release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
   windows:
     name: Windows installers (MSI / NSIS)
-    needs: [version, sbom]
+    needs: [version]
+    permissions:
+      contents: write
+      actions: read
     runs-on: windows-latest
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
-          name: sbom
-          path: artifacts/sbom
+          persist-credentials: false
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: 22
           cache: npm
       - run: npm ci
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
-        with:
-          workspaces: src-tauri
-      # Builds the MSI and NSIS installers and attaches them to a draft release.
-      # tauri-action runs beforeBuildCommand from tauri.conf.json (npm run build).
-      - uses: tauri-apps/tauri-action@2bdb93444bec41549fade7826d20ae1631b599eb # v1.0.1
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        with:
-          tagName: v__VERSION__
-          releaseName: 'v__VERSION__'
-          releaseBody: |
-            ## Install
-
-            Normal users: use `KMAruda.LAPS___VERSION___x64-setup.exe`. The NSIS
-            installer includes all 35 application languages.
-
-            Enterprise deployment: one MSI per language
-            (`KMAruda.LAPS___VERSION___x64_<language>.msi`) is provided. The
-            `KMAruda.LAPS___VERSION___x64_unified.msi` contains all 35 application
-            languages with an English installer UI. The
-            `KMAruda.LAPS___VERSION___windows-x64_portable.zip` runs without
-            installation. The WebView2 bootstrapper is embedded in the installer.
-
-            ## What changed
-
-            See the commit list and the generated changelog for this release.
-          releaseDraft: true
-          prerelease: false
-          args: --bundles msi,nsis
-      - name: Build custom installer language bundles
+      - name: Build and verify exact Windows assets
         shell: pwsh
-        run: |
-          pwsh -NoProfile -File scripts/build-custom-msis.ps1
-          pwsh -NoProfile -File scripts/build-custom-nsis.ps1
-      - name: Package portable, symbols, checksums and publish
-        shell: pwsh
-        run: |
-          $version = (Get-Content package.json -Raw | ConvertFrom-Json).version
-          $release = "v$version"
-          $bundle = "src-tauri/target/release/bundle"
-          $portable = "KMAruda.LAPS_${version}_windows-x64_portable.zip"
-          $symbols = "KMAruda.LAPS_${version}_windows-x64_symbols.zip"
-          $checksums = "SHA256SUMS-windows-x64.txt"
-
-          function Get-ReleaseAssetName([string]$Name) {
-            return ($Name.Trim() -replace '[^a-zA-Z0-9_-]', '.' -replace '\.\.', '.')
-          }
-
-          $setup = Get-ChildItem "$bundle/nsis/*.exe" | Select-Object -First 1
-          $msis = @(Get-ChildItem "$bundle/msi/*.msi" | Sort-Object Name)
-          if (-not $setup) { throw 'NSIS installer was not produced' }
-          if (-not $msis) { throw 'MSI installers were not produced' }
-
-          # GitHub release assets use the tauri-action normalization: every
-          # character outside [A-Za-z0-9_-] becomes a dot. Apply it locally so
-          # checksum file names match the uploaded asset names.
-          foreach ($file in @($setup) + $msis) {
-            $assetName = Get-ReleaseAssetName $file.Name
-            if ($assetName -ne $file.Name) {
-              Rename-Item -Path $file.FullName -NewName $assetName
-            }
-          }
-          $setup = Get-ChildItem "$bundle/nsis/*.exe" | Select-Object -First 1
-          $msis = @(Get-ChildItem "$bundle/msi/*.msi" | Sort-Object Name)
-          if (-not $setup) { throw 'NSIS installer was not produced' }
-          if (-not $msis) { throw 'MSI installers were not produced' }
-          $perLanguageMsis = @($msis | Where-Object { $_.Name -notmatch '_unified\.msi$' })
-          $unifiedMsis = @($msis | Where-Object { $_.Name -match '_unified\.msi$' })
-          if ($perLanguageMsis.Count -ne 35) {
-            throw "Expected 35 per-language MSIs, got $($perLanguageMsis.Count)"
-          }
-          if ($unifiedMsis.Count -ne 1) {
-            throw "Expected one unified MSI, got $($unifiedMsis.Count)"
-          }
-
-          Copy-Item "src-tauri/target/release/kmaruda-laps.exe" "KMAruda LAPS.exe" -Force
-          Compress-Archive -Path "KMAruda LAPS.exe" -DestinationPath $portable -Force
-
-          if (Test-Path "src-tauri/target/release/kmaruda_laps.pdb") {
-            Copy-Item "src-tauri/target/release/kmaruda_laps.pdb" "KMAruda LAPS.pdb" -Force
-            Compress-Archive -Path "KMAruda LAPS.pdb" -DestinationPath $symbols -Force
-          } else {
-            $symbols = $null
-          }
-
-          $files = @($setup.FullName)
-          $files += $msis.FullName
-          $files += (Join-Path (Get-Location) $portable)
-          if ($symbols) { $files += (Join-Path (Get-Location) $symbols) }
-          $lines = foreach ($file in $files) {
-            if (-not (Test-Path $file)) { throw "missing release artifact: $file" }
-            $hash = (Get-FileHash $file -Algorithm SHA256).Hash.ToLower()
-            "$hash  $(Split-Path $file -Leaf)"
-          }
-          $lines | Set-Content -Encoding ascii $checksums
-
-          foreach ($file in $files) {
-            $signature = Get-AuthenticodeSignature $file
-            Write-Output "artifact: $(Split-Path $file -Leaf); signature: $($signature.Status)"
-          }
-          if ((Get-Content $checksums).Count -ne $files.Count) {
-            throw "checksum file is incomplete: $checksums"
-          }
-
-          $upload = @($setup.FullName)
-          $upload += $msis.FullName
-          $upload += (Join-Path (Get-Location) $portable)
-          $upload += (Join-Path (Get-Location) $checksums)
-          if ($symbols) { $upload += (Join-Path (Get-Location) $symbols) }
-          gh release upload $release $upload --clobber
-          if (Test-Path "artifacts/sbom/npm.cdx.json") {
-            gh release upload $release "artifacts/sbom/npm.cdx.json" --clobber
-          }
-
-          $notes = "docs/release-notes/$release.md"
-          if (Test-Path $notes) {
-            gh release edit $release --draft=false --notes-file $notes
-          } else {
-            gh release edit $release --draft=false
-          }
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          node scripts/check-release.mjs --require-new-release
+          git diff --exit-code HEAD --
+          New-Item -ItemType Directory -Path artifacts/sbom | Out-Null
+          npm sbom --sbom-format cyclonedx | Set-Content -LiteralPath artifacts/sbom/npm.cdx.json -Encoding utf8
+          ./scripts/package-windows-release.ps1 -SbomPath artifacts/sbom/npm.cdx.json
+          git diff --exit-code HEAD --
+      - name: Retain release asset evidence
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: release-evidence
+          path: artifacts/release-evidence
+          if-no-files-found: error
+      - name: Publish only the verified assets
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          node scripts/check-release.mjs --require-new-release
+          $version = (Get-Content -LiteralPath package.json -Raw | ConvertFrom-Json).version
+          $tag = "v$version"
+          $notes = "docs/release-notes/$tag.md"
+          if (-not (Test-Path -LiteralPath $notes)) { throw 'Missing release notes.' }
+          $e = 'artifacts/release-evidence'
+          $stage = 'artifacts/release'
+          node scripts/verify-release-assets.mjs $stage $version "$e/metadata.json" "$e/tauri.conf.json" "$e/installer-with-custom-languages.nsi" "$e/custom-nsis.log"
+          $paths = @(Get-ChildItem -LiteralPath $stage -File | Sort-Object Name | ForEach-Object { $_.FullName })
+          gh release create $tag --verify-tag --draft --title $tag --notes-file $notes @paths
+          $releases = @(gh api --paginate "repos/$env:GITHUB_REPOSITORY/releases?per_page=100" --jq '.[] | {id,tag_name,draft}' | ForEach-Object { $_ | ConvertFrom-Json })
+          $draft = @($releases | Where-Object { $_.tag_name -ceq $tag -and $_.draft })
+          if ($draft.Count -ne 1) { throw 'Expected one new draft release.' }
+          $uploaded = @(gh api --paginate "repos/$env:GITHUB_REPOSITORY/releases/$($draft[0].id)/assets?per_page=100" --jq '.[] | {name,size,digest,state}' | ForEach-Object { $_ | ConvertFrom-Json })
+          ConvertTo-Json -InputObject $uploaded -Depth 4 | Set-Content -LiteralPath "$e/uploaded.json" -Encoding utf8
+          node scripts/verify-release-assets.mjs $stage $version "$e/metadata.json" "$e/tauri.conf.json" "$e/installer-with-custom-languages.nsi" "$e/custom-nsis.log" "$e/uploaded.json"
+          # Recheck exact tag, main and latest gates immediately before publishing.
+          node scripts/check-release.mjs
+          $published = gh api --method PATCH "repos/$env:GITHUB_REPOSITORY/releases/$($draft[0].id)" -F draft=false --jq '{id,tag_name,draft}' | ConvertFrom-Json
+          if ($published.id -ne $draft[0].id -or $published.tag_name -cne $tag -or $published.draft -ne $false) { throw 'Release publication was not confirmed.' }
