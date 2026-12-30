@@ -7,7 +7,7 @@
 use crate::error::AppError;
 use url::Url;
 
-use super::model::SaveConfigRequest;
+use super::model::{AppConfig, SaveConfigRequest};
 
 /// The `url` crate does not distinguish "no userinfo" from "empty userinfo":
 /// `ldap://@dc1` parses with an empty username and passes a username-only
@@ -144,6 +144,48 @@ pub(super) fn validate_request(request: SaveConfigRequest) -> Result<SaveConfigR
         clipboard_clear_seconds: normalize_clipboard_clear(request.clipboard_clear_seconds),
         test_mode: request.test_mode,
     })
+}
+
+/// The normalized connection parameters that an authentication is valid for.
+/// Local appearance, audit and clipboard settings do not alter this identity.
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct ConnectionIdentity {
+    ldap_url: String,
+    base_dn: String,
+    use_start_tls: bool,
+    allow_invalid_tls: bool,
+    test_mode: bool,
+}
+
+impl ConnectionIdentity {
+    pub(crate) fn from_config(config: &AppConfig) -> Result<Self, AppError> {
+        let ldap_url = validate_ldap_url(&config.ldap_url)?;
+        Ok(Self {
+            // The transport always upgrades ldap:// to StartTLS; ldaps://
+            // negotiates TLS directly, regardless of the old flag.
+            use_start_tls: ldap_url.starts_with("ldap://"),
+            ldap_url,
+            base_dn: config.base_dn.trim().to_owned(),
+            allow_invalid_tls: config.allow_invalid_tls,
+            test_mode: config.test_mode,
+        })
+    }
+
+    pub(crate) fn apply(&self, config: &mut AppConfig) {
+        config.ldap_url.clone_from(&self.ldap_url);
+        config.base_dn.clone_from(&self.base_dn);
+        config.use_start_tls = self.use_start_tls;
+        config.allow_invalid_tls = self.allow_invalid_tls;
+        config.test_mode = self.test_mode;
+    }
+
+    pub(crate) fn matches(&self, config: &AppConfig) -> bool {
+        Self::from_config(config).is_ok_and(|current| *self == current)
+    }
+
+    pub(crate) fn changed(previous: &AppConfig, next: &AppConfig) -> bool {
+        Self::from_config(previous).map_or(true, |identity| !identity.matches(next))
+    }
 }
 
 /// Checks that the configuration allows an LDAP operation.

@@ -3,19 +3,25 @@
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{
+    atomic::{AtomicU64, Ordering},
+    Arc, Mutex, RwLock,
+};
 
 use tauri::{AppHandle, Manager};
 use zeroize::Zeroizing;
 
 use crate::error::AppError;
 use crate::services::audit::AuditLogger;
+use crate::services::config::{AppConfig, ConnectionIdentity};
 use crate::window_state::NormalBounds;
 
 /// Login session: lives only in process memory, is not persisted to disk
 /// and does not survive an app restart (security requirement: authenticate
 /// on every sign-in, credentials are never remembered).
 pub struct Session {
+    pub(crate) connection: ConnectionIdentity,
+    pub(crate) generation: u64,
     /// Human-readable subject for the audit log.
     pub actor: String,
     /// `true` - integrated authentication (SSPI of the current Windows session);
@@ -42,6 +48,10 @@ pub struct AppState {
     pub audit: AuditLogger,
     /// Login session (`None` until successful authentication).
     pub session: Arc<Mutex<Option<Session>>>,
+    /// Serializes connection-setting writes and session snapshots, not network work.
+    pub(crate) connection_gate: Arc<tokio::sync::Mutex<()>>,
+    /// Invalidates an outstanding login when settings or session change.
+    pub(crate) generation: Arc<AtomicU64>,
     /// Last password placed on the clipboard: needed to clear the clipboard
     /// when the app closes if the timer did not make it in time.
     /// `RwLock`, not `Mutex`: reading the secret (checking against the
@@ -69,9 +79,43 @@ impl AppState {
             audit,
             config_dir,
             session: Arc::new(Mutex::new(None)),
+            connection_gate: Arc::new(tokio::sync::Mutex::new(())),
+            generation: Arc::new(AtomicU64::new(0)),
             clipboard_secret: Arc::new(RwLock::new(None)),
             last_normal_bounds: Arc::new(RwLock::new(None)),
         })
+    }
+}
+
+impl AppState {
+    /// Called while holding connection_gate. Drops the old session and
+    /// invalidates any login that has not finished yet.
+    pub(crate) fn invalidate_session(&self) -> Option<Session> {
+        self.generation.fetch_add(1, Ordering::SeqCst);
+        self.session
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()
+    }
+
+    pub(crate) fn generation(&self) -> u64 {
+        self.generation.load(Ordering::SeqCst)
+    }
+
+    /// Check the current disk configuration before any credential can be
+    /// cloned. This also covers changes made outside save_config.
+    pub(crate) fn revoke_mismatched_session(&self, config: &AppConfig) -> bool {
+        let mut guard = self.session.lock().unwrap_or_else(|e| e.into_inner());
+        if guard
+            .as_ref()
+            .is_some_and(|session| !session.connection.matches(config))
+        {
+            self.generation.fetch_add(1, Ordering::SeqCst);
+            drop(guard.take());
+            true
+        } else {
+            false
+        }
     }
 }
 
@@ -564,5 +608,80 @@ mod tests {
 
         let resolved = resolve_tracing_log_dir(appdata, Some(override_dir), false);
         assert_eq!(resolved, appdata.join(DATA_DIR_NAME).join("logs"));
+    }
+}
+
+#[cfg(test)]
+mod connection_session_tests {
+    use super::*;
+
+    fn fixture() -> (AppState, AppConfig) {
+        let config = AppConfig {
+            ldap_url: "ldap://dc.demo.test:389".into(),
+            base_dn: "DC=demo,DC=test".into(),
+            ..Default::default()
+        };
+        let dir = PathBuf::from("synthetic-session-tests-unused");
+        let state = AppState {
+            audit: AuditLogger::new(dir.clone()),
+            config_dir: dir,
+            session: Arc::new(Mutex::new(Some(Session {
+                connection: ConnectionIdentity::from_config(&config).expect("fixture identity"),
+                generation: 0,
+                actor: "synthetic actor".into(),
+                integrated: true,
+                account: None,
+                password: None,
+            }))),
+            connection_gate: Arc::new(tokio::sync::Mutex::new(())),
+            generation: Arc::new(AtomicU64::new(0)),
+            clipboard_secret: Arc::new(RwLock::new(None)),
+            last_normal_bounds: Arc::new(RwLock::new(None)),
+        };
+        (state, config)
+    }
+
+    #[test]
+    fn rejects_changed_endpoint_base_tls_or_demo_mode() {
+        let changes: [fn(&mut AppConfig); 5] = [
+            |c| c.ldap_url = "ldap://other.demo.test:389".into(),
+            |c| c.ldap_url = "ldaps://dc.demo.test:636".into(),
+            |c| c.base_dn = "OU=other,DC=demo,DC=test".into(),
+            |c| c.allow_invalid_tls = true,
+            |c| c.test_mode = true,
+        ];
+        for change in changes {
+            let (state, mut config) = fixture();
+            change(&mut config);
+            assert!(state.revoke_mismatched_session(&config));
+            assert!(state.session.lock().expect("lock").is_none());
+            assert_eq!(state.generation(), 1);
+            // Rechecking a revoked session cannot silently recreate it.
+            assert!(!state.revoke_mismatched_session(&config));
+        }
+    }
+
+    #[test]
+    fn preserves_nonsecurity_settings_and_effective_start_tls() {
+        let (state, mut config) = fixture();
+        config.audit_enabled = !config.audit_enabled;
+        config.clipboard_clear_seconds = 42;
+        config.use_start_tls = !config.use_start_tls;
+        config.ldap_url.push('/');
+        assert!(!state.revoke_mismatched_session(&config));
+        assert!(state.session.lock().expect("lock").is_some());
+        assert_eq!(state.generation(), 0);
+        let identity = ConnectionIdentity::from_config(&config).expect("identity");
+        identity.apply(&mut config);
+        assert!(config.use_start_tls);
+    }
+
+    #[test]
+    fn invalidation_cancels_pending_login_even_without_session() {
+        let (state, _) = fixture();
+        assert!(state.invalidate_session().is_some());
+        let pending_generation = state.generation();
+        assert!(state.invalidate_session().is_none());
+        assert_ne!(state.generation(), pending_generation);
     }
 }

@@ -14,3 +14,4 @@ pub mod embedded;
 pub use model::{AppConfig, ConnectionTest, Language, SaveConfigRequest, Theme};
 pub use store::ConfigStore;
 pub use validate::ensure_connection_config;
+pub(crate) use validate::ConnectionIdentity;

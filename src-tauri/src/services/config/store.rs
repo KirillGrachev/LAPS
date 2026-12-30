@@ -266,6 +266,35 @@ mod tests {
         }
     }
 
+    #[cfg(windows)]
+    fn assert_effective_saved_config(saved: &AppConfig) {
+        use crate::services::config::{Language, Theme};
+
+        assert_eq!(saved.theme, Theme::Dark);
+        assert_eq!(saved.language, Language::Ru);
+        if let Some(profile) = super::super::embedded::profile() {
+            let managed = profile.config;
+            // Managed settings take precedence over the local request. The
+            // interface preferences above must still remain user-specific.
+            assert_eq!(saved.schema_version, managed.schema_version);
+            assert_eq!(saved.ldap_url, managed.ldap_url);
+            assert_eq!(saved.base_dn, managed.base_dn);
+            assert_eq!(saved.use_start_tls, managed.use_start_tls);
+            assert_eq!(saved.allow_invalid_tls, managed.allow_invalid_tls);
+            assert_eq!(saved.audit_enabled, managed.audit_enabled);
+            assert_eq!(
+                saved.clipboard_clear_seconds,
+                managed.clipboard_clear_seconds
+            );
+            assert_eq!(saved.test_mode, managed.test_mode);
+        } else {
+            assert_eq!(saved.ldap_url, "ldap://dc1.company.ru");
+            assert_eq!(saved.base_dn, "DC=company,DC=ru");
+            // ldap:// is automatically switched to StartTLS.
+            assert!(saved.use_start_tls);
+        }
+    }
+
     #[test]
     #[cfg(windows)]
     fn saves_and_reloads_config_atomically() {
@@ -273,9 +302,7 @@ mod tests {
         let dir = &td.0;
 
         let saved = ConfigStore::save(dir, request()).expect("save");
-        assert_eq!(saved.ldap_url, "ldap://dc1.company.ru");
-        // ldap:// is automatically switched to StartTLS.
-        assert!(saved.use_start_tls);
+        assert_effective_saved_config(&saved);
 
         #[cfg(windows)]
         {
@@ -284,11 +311,17 @@ mod tests {
             let raw_str = String::from_utf8_lossy(&raw);
             assert!(!raw_str.contains("dc1.company.ru"));
             assert!(!raw_str.contains("DC=company"));
+            if !saved.ldap_url.is_empty() {
+                assert!(!raw_str.contains(saved.ldap_url.as_str()));
+            }
+            if !saved.base_dn.is_empty() {
+                assert!(!raw_str.contains(saved.base_dn.as_str()));
+            }
         }
 
         let loaded = ConfigStore::load(dir).expect("load");
-        assert_eq!(loaded.theme, crate::services::config::Theme::Dark);
-        assert_eq!(loaded.base_dn, "DC=company,DC=ru");
+        assert_effective_saved_config(&loaded);
+        assert_eq!(loaded, saved);
     }
 
     #[test]
@@ -486,8 +519,7 @@ mod tests {
         let dir = &td.0;
 
         let saved = ConfigStore::save(dir, request()).expect("save");
-        assert_eq!(saved.ldap_url, "ldap://dc1.company.ru");
-        assert!(saved.use_start_tls);
+        assert_effective_saved_config(&saved);
 
         // Verify the file is a KMLAPS1 container.
         let raw = fs::read(ConfigStore::config_path(dir)).expect("raw");

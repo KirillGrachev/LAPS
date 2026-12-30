@@ -181,14 +181,23 @@ mod tests {
 
     #[test]
     fn embedded_json_is_a_valid_profile() {
+        let json: serde_json::Value =
+            serde_json::from_str(super::EMBEDDED_JSON).expect("canonical embedded JSON");
         let profile = super::parse(super::EMBEDDED_JSON).expect("embedded profile");
-        assert_eq!(profile.name.as_deref(), Some("HQ"));
+        assert_eq!(profile.name.as_deref(), json["profile"].as_str());
+        assert_eq!(profile.revision.map(u64::from), json["revision"].as_u64());
+        let expected_config: super::AppConfig =
+            serde_json::from_value(json["config"].clone()).expect("canonical config");
+        assert_eq!(profile.config, expected_config);
     }
 
     #[test]
     fn profile_meta_surfaces_rollout_metadata() {
+        let json: serde_json::Value =
+            serde_json::from_str(super::EMBEDDED_JSON).expect("canonical embedded JSON");
         let meta = super::profile_meta().expect("profile exists with feature");
-        assert_eq!(meta.profile.as_deref(), Some("HQ"));
+        assert_eq!(meta.profile.as_deref(), json["profile"].as_str());
+        assert_eq!(meta.revision.map(u64::from), json["revision"].as_u64());
     }
 
     #[test]

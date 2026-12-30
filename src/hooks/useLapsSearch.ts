@@ -31,7 +31,7 @@ export function useLapsSearch() {
         setError,
         lastSearchQuery,
         setLastSearchQuery,
-        sessionEpoch,
+        getSessionEpoch,
     } = useSearchContext();
 
     const { config } = useConfig();
@@ -81,23 +81,23 @@ export function useLapsSearch() {
             setIsSearching(true);
             setError(null);
             const seq = ++requestSeq.current;
-            const epoch = sessionEpoch;
+            const epoch = getSessionEpoch();
             try {
                 const info = await tauriInvoke<LapsInfo>('search_computer', { query });
-                if (seq !== requestSeq.current || epoch !== sessionEpoch) return;
+                if (seq !== requestSeq.current || epoch !== getSessionEpoch()) return;
                 setResult(info);
             } catch (err) {
-                if (seq !== requestSeq.current || epoch !== sessionEpoch) return;
+                if (seq !== requestSeq.current || epoch !== getSessionEpoch()) return;
                 setResult(null);
                 const friendly = handleFailure(err);
                 setError(friendly);
                 toast.error(friendly, { id: 'search-error', duration: 8000 });
                 console.error('search_computer failed:', toIpcError(err));
             } finally {
-                if (seq === requestSeq.current && epoch === sessionEpoch) setIsSearching(false);
+                if (seq === requestSeq.current && epoch === getSessionEpoch()) setIsSearching(false);
             }
         },
-        [handleFailure, sessionEpoch, setError, setIsSearching, setLastSearchQuery, setResult, t],
+        [handleFailure, getSessionEpoch, setError, setIsSearching, setLastSearchQuery, setResult, t],
     );
 
     /** Reset expiry ("change password now") or rotate to a specific date. */
@@ -113,32 +113,32 @@ export function useLapsSearch() {
             setRotationKind(mode);
             setError(null);
             const seq = ++requestSeq.current;
-            const epoch = sessionEpoch;
+            const epoch = getSessionEpoch();
             try {
                 const updated = await tauriInvoke<LapsInfo>('rotate_password', {
                     dn: result.dn,
                     mode,
                     localDateTime: localDateTime ?? null,
                 });
-                if (seq !== requestSeq.current || epoch !== sessionEpoch) return;
+                if (seq !== requestSeq.current || epoch !== getSessionEpoch()) return;
                 setResult(updated);
                 toast.success(mode === 'now' ? t('search.rotation.successNow') : t('search.rotation.successAt'), {
                     id: 'rotation-result',
                     duration: 6000,
                 });
             } catch (err) {
-                if (seq !== requestSeq.current || epoch !== sessionEpoch) return;
+                if (seq !== requestSeq.current || epoch !== getSessionEpoch()) return;
                 const friendly = handleFailure(err);
                 setError(friendly);
                 toast.error(friendly, { id: 'rotation-error', duration: 8000 });
             } finally {
-                if (seq === requestSeq.current && epoch === sessionEpoch) {
+                if (seq === requestSeq.current && epoch === getSessionEpoch()) {
                     setIsRotating(false);
                     setRotationKind(null);
                 }
             }
         },
-        [handleFailure, result, sessionEpoch, setError, setIsRotating, setRotationKind, setResult, t],
+        [handleFailure, result, getSessionEpoch, setError, setIsRotating, setRotationKind, setResult, t],
     );
 
     /**
