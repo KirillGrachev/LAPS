@@ -266,7 +266,7 @@ mod win {
         LogonUserW, LOGON32_LOGON_INTERACTIVE, LOGON32_PROVIDER_DEFAULT,
     };
     use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
-    use windows::Win32::System::SystemInformation::GetWindowsDirectoryW;
+    use windows::Win32::System::SystemInformation::GetSystemDirectoryW;
 
     use zeroize::Zeroize;
 
@@ -313,12 +313,11 @@ mod win {
     impl LapsUtil {
         /// Loads the system Windows LAPS module.
         ///
-        /// The path is fixed: `%SystemRoot%\System32\WindowsPowerShell\v1.0\
-        /// Modules\LAPS\lapsutil.dll`. The DLL is signed by Microsoft and sits
-        /// in a protected system folder; we do not search by name so a working-
-        /// directory substitution cannot be used.
+        /// Resolve the shared system directory through Win32, with no
+        /// environment or working-directory fallback.
+        /// The target is loaded by its absolute path.
         pub(super) fn load() -> Result<Self, String> {
-            let path = lapsutil_path();
+            let path = system_lapsutil_path(|buffer| unsafe { GetSystemDirectoryW(Some(buffer)) })?;
             if !path.is_file() {
                 return Err(format!("модуль Windows LAPS не найден: {}", path.display()));
             }
@@ -497,27 +496,46 @@ mod win {
         value.encode_utf16().chain(std::iter::once(0)).collect()
     }
 
-    fn lapsutil_path() -> PathBuf {
-        // Take the Windows directory from the OS, not from an environment
-        // variable: a spoofed SystemRoot must not affect the DLL load path.
-        let root = windows_directory();
-        root.join("System32")
+    const MAX_SYSTEM_DIRECTORY_UNITS: usize = 32_768;
+
+    /// Isolate the path query so failure and buffer-size handling can be tested
+    /// without loading a real DLL.
+    fn system_lapsutil_path(
+        mut read_system_directory: impl FnMut(&mut [u16]) -> u32,
+    ) -> Result<PathBuf, String> {
+        use std::ffi::OsString;
+        use std::os::windows::ffi::OsStringExt;
+
+        let mut buffer = vec![0u16; 260];
+        let mut length = read_system_directory(&mut buffer) as usize;
+        if length == 0 {
+            return Err("GetSystemDirectoryW failed".into());
+        }
+        // On insufficient space the return value is the required buffer size.
+        // Retry once, with enough space for a terminator in either case.
+        if length >= buffer.len() {
+            if length >= MAX_SYSTEM_DIRECTORY_UNITS {
+                return Err("GetSystemDirectoryW path is too long".into());
+            }
+            buffer.resize(length + 1, 0);
+            length = read_system_directory(&mut buffer) as usize;
+        }
+        if length == 0 || length >= buffer.len() || buffer[length] != 0 {
+            return Err("GetSystemDirectoryW returned an incomplete path".into());
+        }
+        if buffer[..length].contains(&0) {
+            return Err("GetSystemDirectoryW returned an invalid path".into());
+        }
+        let root = PathBuf::from(OsString::from_wide(&buffer[..length]));
+        if !root.is_absolute() {
+            return Err("GetSystemDirectoryW returned a non-absolute path".into());
+        }
+        Ok(root
             .join("WindowsPowerShell")
             .join("v1.0")
             .join("Modules")
             .join("LAPS")
-            .join("lapsutil.dll")
-    }
-
-    fn windows_directory() -> PathBuf {
-        let mut buffer = [0u16; 260];
-        // SAFETY: fixed-size buffer; the API writes a NUL-terminated string
-        // and returns the length without the NUL.
-        let length = unsafe { GetWindowsDirectoryW(Some(&mut buffer)) } as usize;
-        if length == 0 || length >= buffer.len() {
-            return PathBuf::from(r"C:\Windows");
-        }
-        PathBuf::from(String::from_utf16_lossy(&buffer[..length]))
+            .join("lapsutil.dll"))
     }
 
     fn free_output(pointer: *mut u8) {
@@ -546,6 +564,95 @@ mod win {
             _ => "ошибка Windows LAPS",
         };
         format!("0x{code:08X} ({hint})")
+    }
+
+    #[cfg(test)]
+    mod system_path_tests {
+        use super::*;
+
+        fn simulate_directory(value: &str, buffer: &mut [u16]) -> u32 {
+            let path: Vec<u16> = value.encode_utf16().collect();
+            let required = path.len() + 1;
+            if required > buffer.len() {
+                return required as u32;
+            }
+            buffer[..path.len()].copy_from_slice(&path);
+            buffer[path.len()] = 0;
+            path.len() as u32
+        }
+
+        #[test]
+        fn system_path_uses_reported_nondefault_drive() {
+            let path = system_lapsutil_path(|buffer| {
+                simulate_directory(r"X:\WIN-EXAMPLE\System32", buffer)
+            })
+            .expect("synthetic system path");
+            assert_eq!(
+                path,
+                PathBuf::from(
+                    r"X:\WIN-EXAMPLE\System32\WindowsPowerShell\v1.0\Modules\LAPS\lapsutil.dll"
+                )
+            );
+        }
+
+        #[test]
+        fn system_path_fails_closed_when_api_fails_or_path_is_relative() {
+            assert!(system_lapsutil_path(|_| 0).is_err());
+            assert!(system_lapsutil_path(|buffer| {
+                simulate_directory(r"relative\System32", buffer)
+            })
+            .is_err());
+            assert!(
+                system_lapsutil_path(|buffer| { simulate_directory(r"X:System32", buffer) })
+                    .is_err()
+            );
+        }
+
+        #[test]
+        fn system_path_retries_reported_buffer_size_once() {
+            let directory = format!(r"X:\{}\System32", "x".repeat(300));
+            let mut calls = 0;
+            let path = system_lapsutil_path(|buffer| {
+                calls += 1;
+                simulate_directory(&directory, buffer)
+            })
+            .expect("synthetic resized path");
+            assert_eq!(calls, 2);
+            assert!(path.starts_with(PathBuf::from(directory)));
+        }
+
+        #[test]
+        fn system_path_rejects_overflow_and_incomplete_second_read() {
+            let mut oversized_calls = 0;
+            assert!(system_lapsutil_path(|_| {
+                oversized_calls += 1;
+                MAX_SYSTEM_DIRECTORY_UNITS as u32
+            })
+            .is_err());
+            assert_eq!(oversized_calls, 1);
+
+            let mut retries = 0;
+            assert!(system_lapsutil_path(|_| {
+                retries += 1;
+                512 + retries * 100
+            })
+            .is_err());
+            assert_eq!(retries, 2);
+        }
+
+        #[test]
+        fn system_path_rejects_embedded_nul_or_missing_terminator() {
+            assert!(system_lapsutil_path(|buffer| {
+                buffer[..4].copy_from_slice(&[88, 58, 0, 65]);
+                4
+            })
+            .is_err());
+            assert!(system_lapsutil_path(|buffer| {
+                buffer[..4].copy_from_slice(&[88, 58, 92, 65]);
+                3
+            })
+            .is_err());
+        }
     }
 }
 
