@@ -111,6 +111,8 @@ export interface AuditEvent {
 export interface AuditPage {
     entries: AuditEvent[];
     total: number;
+    /** Some media/rows were unreadable; total counts readable entries only. */
+    incomplete?: boolean;
 }
 
 /** Environment info (response of `app_environment`). */
