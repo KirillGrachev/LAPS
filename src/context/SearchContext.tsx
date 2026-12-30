@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useState, ReactNode } from 'react';
+import { createContext, useCallback, useContext, useLayoutEffect, useRef, useState, ReactNode } from 'react';
 import type { LapsInfo } from '../types';
 import { useSession } from './SessionContext';
 import { clearClipboardIfEquals } from '../lib/clipboard';
@@ -18,7 +18,7 @@ interface SearchContextType {
     lastSearchQuery: string;
     setLastSearchQuery: (val: string) => void;
     /** Session epoch: grows on logout so late responses cannot bring the card back. */
-    sessionEpoch: number;
+    getSessionEpoch: () => number;
 }
 
 const SearchContext = createContext<SearchContextType | undefined>(undefined);
@@ -30,17 +30,31 @@ export function SearchProvider({ children }: { children: ReactNode }) {
     const [result, setResult] = useState<LapsInfo | null>(null);
     const [error, setError] = useState<string | null>(null);
     const [lastSearchQuery, setLastSearchQuery] = useState('');
-    const [sessionEpoch, setSessionEpoch] = useState(0);
-    const { session, checking } = useSession();
+    const { session, checking, connectionKey } = useSession();
+    const sessionEpoch = useRef(0);
+    const previousSession = useRef(session);
+    const previousConnection = useRef(connectionKey);
+    const getSessionEpoch = useCallback(() => sessionEpoch.current, []);
 
     /**
-     * Logout/session expiry: the password must not survive logout.
+     * Clear passwords and pending requests on logout or committed connection policy changes.
      * `checking` guards against clearing at startup while the status is still unknown.
      */
-    useEffect(() => {
-        if (checking || session) return;
+    useLayoutEffect(() => {
+        const changed = previousSession.current !== session;
+        const wasAuthenticated = previousSession.current !== null;
+        const policyChanged =
+            previousConnection.current !== null &&
+            connectionKey !== null &&
+            previousConnection.current !== connectionKey;
+        previousSession.current = session;
+        previousConnection.current = connectionKey;
+        if (changed || policyChanged) sessionEpoch.current += 1;
+        if (checking || (session && !policyChanged && !(changed && wasAuthenticated))) return;
         const password = result?.password;
-        setSessionEpoch((value) => value + 1);
+        setIsSearching(false);
+        setIsRotating(false);
+        setRotationKind(null);
         if (password) {
             void clearClipboardIfEquals(password).catch(() => {
                 // Clipboard may be unavailable - this is best effort.
@@ -49,7 +63,7 @@ export function SearchProvider({ children }: { children: ReactNode }) {
         setResult(null);
         setError(null);
         setLastSearchQuery('');
-    }, [checking, session, result?.password]);
+    }, [checking, session, connectionKey, result?.password]);
 
     return (
         <SearchContext.Provider
@@ -66,7 +80,7 @@ export function SearchProvider({ children }: { children: ReactNode }) {
                 setError,
                 lastSearchQuery,
                 setLastSearchQuery,
-                sessionEpoch,
+                getSessionEpoch,
             }}
         >
             {children}

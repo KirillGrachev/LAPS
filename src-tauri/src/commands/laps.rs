@@ -67,6 +67,7 @@ pub async fn search_computer(
             .await;
         }
     }
+    session.ensure_current(&state).await?;
     result
 }
 
@@ -152,6 +153,7 @@ pub async fn rotate_password(
             .await;
         }
     }
+    session.ensure_current(&state).await?;
     result
 }
 

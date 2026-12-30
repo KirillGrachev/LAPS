@@ -7,7 +7,8 @@ use url::Url;
 use crate::error::AppError;
 use crate::services::audit::{current_actor, AuditAction, AuditLogger};
 use crate::services::config::{
-    embedded::EmbeddedProfileInfo, AppConfig, ConfigStore, ConnectionTest, SaveConfigRequest,
+    embedded::EmbeddedProfileInfo, AppConfig, ConfigStore, ConnectionIdentity, ConnectionTest,
+    SaveConfigRequest,
 };
 use crate::state::AppState;
 
@@ -30,29 +31,39 @@ pub async fn save_config(
     state: State<'_, AppState>,
     config: SaveConfigRequest,
 ) -> Result<AppConfig, AppError> {
-    let config_dir = config_dir(&state).to_path_buf();
     let audit_enabled = config.audit_enabled;
-    let previous = {
-        let dir = config_dir.clone();
-        run_blocking(move || ConfigStore::load(&dir)).await?
+    let (previous, saved, actor) = {
+        let _gate = state.connection_gate.lock().await;
+        let config_dir = config_dir(&state).to_path_buf();
+        let previous = {
+            let dir = config_dir.clone();
+            run_blocking(move || ConfigStore::load(&dir)).await?
+        };
+        let actor = {
+            let guard = super::session_guard(&state);
+            guard
+                .as_ref()
+                .map(|session| session.actor.clone())
+                .unwrap_or_else(|| current_actor(true, None))
+        };
+        let saved = run_blocking(move || ConfigStore::save(&config_dir, config)).await?;
+        // Never carry an authenticated password from one connection policy to
+        // another. This revokes even a login which is still awaiting LDAP.
+        if ConnectionIdentity::changed(&previous, &saved) {
+            if state.invalidate_session().is_some() {
+                super::system::clear_clipboard_if_secret(&state);
+            }
+        } else if state.revoke_mismatched_session(&saved) {
+            super::system::clear_clipboard_if_secret(&state);
+        }
+        (previous, saved, actor)
     };
-    let saved = run_blocking(move || ConfigStore::save(&config_dir, config)).await?;
 
-    // Autosave can arrive twice with the same state (e.g. toggle + delayed
-    // debounce); don't emit duplicate events. Toggling test mode is a
-    // meaningful change, so we record it.
+    // An unchanged save does not create a duplicate journal event.
     if previous == saved {
         return Ok(saved);
     }
-
-    info!("конфигурация сохранена");
-    let actor = {
-        let guard = super::session_guard(&state);
-        match guard.as_ref() {
-            Some(session) => session.actor.clone(),
-            None => current_actor(true, None),
-        }
-    };
+    info!("Конфигурация сохранена");
     let transport = transport_type(&saved);
     let mut event = AuditLogger::event(
         actor,
@@ -100,6 +111,7 @@ pub async fn test_ldap_connection(state: State<'_, AppState>) -> Result<Connecti
     );
     event.details = Some(details);
     write_audit(&state, session.audit_enabled(), event).await;
+    session.ensure_current(&state).await?;
 
     result
 }

@@ -17,11 +17,14 @@ use zeroize::Zeroizing;
 use crate::error::AppError;
 use crate::services::audit::{AuditAction, AuditLogger};
 use crate::services::auth::authenticate;
-use crate::services::config::{ensure_connection_config, ConfigStore};
+use crate::services::config::{ensure_connection_config, ConfigStore, ConnectionIdentity};
 use crate::state::{AppState, Session};
 
 use super::system::clear_clipboard_if_secret;
-use super::{config_dir, run_blocking, session_guard, write_audit};
+use super::{
+    config_dir, load_connection_config, revalidate_generation, run_blocking, session_guard,
+    write_audit,
+};
 
 /// Session snapshot for the frontend (without the secret).
 #[derive(Debug, Clone, Serialize)]
@@ -44,9 +47,22 @@ pub async fn login(
     password: Option<Zeroizing<String>>,
     sso: Option<bool>,
 ) -> Result<SessionInfo, AppError> {
-    let config_dir = config_dir(&state).to_path_buf();
-    let config = run_blocking(move || ConfigStore::load(&config_dir)).await?;
-    ensure_connection_config(&config.ldap_url)?;
+    let (config, identity, generation) = {
+        let _gate = state.connection_gate.lock().await;
+        // A new sign-in replaces the old authentication, even when the new
+        // connection policy cannot be loaded or validated.
+        if state.invalidate_session().is_some() {
+            clear_clipboard_if_secret(&state);
+        }
+        let mut config = load_connection_config(&state).await?;
+        if config.test_mode {
+            return Err(AppError::NotAuthenticated);
+        }
+        let identity = ConnectionIdentity::from_config(&config)?;
+        identity.apply(&mut config);
+        ensure_connection_config(&config.ldap_url)?;
+        (config, identity, state.generation())
+    };
 
     let machine_name = std::env::var("COMPUTERNAME").ok().filter(|v| !v.is_empty());
     let outcome = authenticate(
@@ -59,8 +75,22 @@ pub async fn login(
     .await?;
 
     {
+        let _gate = state.connection_gate.lock().await;
+        if state.generation() != generation {
+            // A newer sign-in, logout or settings change canceled this bind.
+            return Err(AppError::NotAuthenticated);
+        }
+        let latest = load_connection_config(&state)
+            .await
+            .map_err(|_| AppError::NotAuthenticated)?;
+        if !identity.matches(&latest) {
+            drop(state.invalidate_session());
+            return Err(AppError::NotAuthenticated);
+        }
         let mut guard = session_guard(&state);
         *guard = Some(Session {
+            connection: identity,
+            generation,
             actor: outcome.actor.clone(),
             integrated: outcome.integrated,
             account: outcome.account,
@@ -81,6 +111,8 @@ pub async fn login(
     )
     .await;
 
+    revalidate_generation(&state, generation).await?;
+
     Ok(SessionInfo {
         actor: outcome.actor,
         integrated: outcome.integrated,
@@ -90,29 +122,25 @@ pub async fn login(
 /// Logout: session and password are wiped from memory immediately.
 #[tauri::command]
 pub async fn logout(state: State<'_, AppState>) -> Result<(), AppError> {
-    let taken = {
-        let mut guard = session_guard(&state);
-        guard.take()
+    let actor = {
+        let _gate = state.connection_gate.lock().await;
+        let actor = state.invalidate_session().map(|session| session.actor);
+        if actor.is_some() {
+            clear_clipboard_if_secret(&state);
+        }
+        actor
     };
-    if let Some(session) = taken {
-        // The secret may remain in the clipboard: wipe it right after taking
-        // the session, before loading the config and writing the audit record.
-        clear_clipboard_if_secret(&state);
+    if let Some(actor) = actor {
         let config_dir = config_dir(&state).to_path_buf();
         let audit_enabled = run_blocking(move || ConfigStore::load(&config_dir))
             .await
             .map(|config| config.audit_enabled)
             .unwrap_or(true);
-        info!(actor = %session.actor, "выход выполнен");
+        info!(actor = %actor, "выход выполнен");
         write_audit(
             &state,
             audit_enabled,
-            AuditLogger::event(
-                session.actor.clone(),
-                AuditAction::Logout,
-                session.actor,
-                "OK",
-            ),
+            AuditLogger::event(actor.clone(), AuditAction::Logout, actor, "OK"),
         )
         .await;
     }
@@ -123,6 +151,15 @@ pub async fn logout(state: State<'_, AppState>) -> Result<(), AppError> {
 /// the status is not a data operation.
 #[tauri::command]
 pub async fn session_status(state: State<'_, AppState>) -> Result<Option<SessionInfo>, AppError> {
+    let _gate = state.connection_gate.lock().await;
+    if session_guard(&state).is_none() {
+        return Ok(None);
+    }
+    match load_connection_config(&state).await {
+        Ok(_) => {}
+        Err(AppError::NotAuthenticated) => return Ok(None),
+        Err(error) => return Err(error),
+    }
     let guard = session_guard(&state);
     Ok(guard.as_ref().map(|session| SessionInfo {
         actor: session.actor.clone(),
