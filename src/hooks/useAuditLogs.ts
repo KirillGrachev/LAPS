@@ -12,30 +12,41 @@ export function useAuditLogs() {
     const [isLoading, setIsLoading] = useState(true);
     const [error, setError] = useState<string | null>(null);
     const requestId = useRef(0);
+    const inFlight = useRef<{ page: number; promise: Promise<void> } | null>(null);
 
-    const fetchPage = useCallback(async (pageIndex: number) => {
+    const fetchPage = useCallback((pageIndex: number) => {
+        if (inFlight.current?.page === pageIndex) return inFlight.current.promise;
+
         const currentRequest = ++requestId.current;
         setIsLoading(true);
         setError(null);
-        try {
-            const result = await tauriInvoke<AuditPage>('list_audit', {
-                limit: AUDIT_PAGE_SIZE,
-                offset: pageIndex * AUDIT_PAGE_SIZE,
-            });
-            if (currentRequest !== requestId.current) return;
-            setTotal(result.total);
+        // Defer invocation until the in-flight reference has been installed.
+        const promise = Promise.resolve().then(async () => {
+            try {
+                const result = await tauriInvoke<AuditPage>('list_audit', {
+                    limit: AUDIT_PAGE_SIZE,
+                    offset: pageIndex * AUDIT_PAGE_SIZE,
+                });
+                if (currentRequest !== requestId.current) return;
+                setTotal(result.total);
+                setLogs(result.entries);
 
-            // If the page went empty after an update, fall back to the first page.
-            if (result.entries.length === 0 && pageIndex > 0) {
-                setPage(0);
-                return;
+                // If the page went empty after an update, fall back to the first page.
+                if (result.entries.length === 0 && pageIndex > 0) setPage(0);
+            } catch (err) {
+                if (currentRequest !== requestId.current) return;
+                // Old records must not be presented under a failed page's number.
+                setLogs([]);
+                setError(toIpcError(err).message);
+            } finally {
+                if (currentRequest === requestId.current) {
+                    inFlight.current = null;
+                    setIsLoading(false);
+                }
             }
-            setLogs(result.entries);
-        } catch (err) {
-            if (currentRequest === requestId.current) setError(toIpcError(err).message);
-        } finally {
-            if (currentRequest === requestId.current) setIsLoading(false);
-        }
+        });
+        inFlight.current = { page: pageIndex, promise };
+        return promise;
     }, []);
 
     useEffect(() => {
