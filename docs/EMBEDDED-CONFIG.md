@@ -6,14 +6,15 @@ Managed builds of KMAruda LAPS embed an organization-wide configuration profile 
 
 ## Build Instructions
 
-Set the environment variable to point at your profile JSON, then build with the embedded-config feature:
+From the repository root, save the fictional example below as `profiles/demo.json` and resolve its absolute path before building. Cargo runs the build script from the crate directory (`src-tauri`), not necessarily the directory where you started the command.
 
 ```powershell
-$env:LAPS_EMBED_CONFIG = "profiles/organization.json"
+$env:LAPS_EMBED_CONFIG = (Resolve-Path -LiteralPath '.\profiles\demo.json' -ErrorAction Stop).Path
+npm ci
 npm run tauri build -- --features embedded-config
 ```
 
-The resulting portable ZIP (`KMAruda.LAPS_<version>_windows-x64_portable.zip`) and `SHA256SUMS` are published by the release workflow alongside installers. The portable ZIP requires no installer.
+This command builds the frontend, the managed release executable and the configured Windows installer bundles. The public release workflow builds the regular (non-managed) application; it does not supply an organization profile or enable the embedded-config feature. For local managed packaging prerequisites and output paths, see [Build and packaging](BUILD.md). Keep profiles out of version control; never put credentials in them. The demo profile is for testing only, not for deployment.
 
 ## Profile Envelope
 
@@ -22,12 +23,12 @@ The JSON file must conform to this envelope:
 ```json
 {
   "format": "kmaruda-laps/config",
-  "profile": "Organization",
+  "profile": "Demo",
   "revision": 1,
   "config": {
     "schemaVersion": 1,
-    "ldapUrl": "ldaps://dc.example.com",
-    "baseDn": "OU=Workstations,DC=example,DC=com",
+    "ldapUrl": "ldaps://dc.demo.test",
+    "baseDn": "OU=Workstations,DC=demo,DC=test",
     "useStartTls": false,
     "allowInvalidTls": false,
     "auditEnabled": true,
@@ -59,7 +60,7 @@ The following fields remain user-configurable and are not managed:
 
 ## Security Constraints
 
-**No credentials in the profile.** The build fails if any credential-like keys (passwords, secrets, bind credentials) are present in the JSON. LAPS bind passwords are entered at login time and are never persisted to disk or embedded in the binary.
+**No credentials in the profile.** Before embedding, the build validates the envelope and known fields, rejects unknown or duplicate keys and credential-bearing LDAP URLs, and serializes only approved non-secret settings. An invalid profile stops the build. Enter bind passwords at login; never put credentials in any profile field.
 
 **Enforcement.** Organization values are enforced in Rust on both load and save operations. They cannot be overridden by `config.json` or the settings UI. In a managed build, the UI hides AD and Security settings sections; only theme and language remain available to the user.
 
@@ -71,14 +72,17 @@ The following fields remain user-configurable and are not managed:
 
 ## Testing
 
-Run the following commands to validate an embedded-config build:
+From the repository root, use only a fictional fixture for the local tests. Resolve its path before invoking Cargo, and build the frontend before compiling the Rust crate:
 
-```bash
-cargo test --features embedded-config
+```powershell
+$env:LAPS_EMBED_CONFIG = (Resolve-Path -LiteralPath '.\profiles\demo.json' -ErrorAction Stop).Path
+npm ci
+npm run build
+cargo test --manifest-path src-tauri/Cargo.toml --locked --features embedded-config
 npm test
 npm run e2e
 npm run lint
 npm run typecheck
 ```
 
-Use a temporary profile file under `profiles/` for local testing. Ensure the profile passes validation before building.
+These checks do not produce or validate installer bundles. To verify packaging, run the separate release build above. The browser test suite uses mock IPC; no real directory service or credentials are required.

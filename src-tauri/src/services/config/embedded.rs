@@ -12,6 +12,10 @@ use serde::Serialize;
 #[cfg(feature = "embedded-config")]
 use serde::Deserialize;
 
+#[cfg(any(feature = "embedded-config", test))]
+#[path = "../../../profile_schema.rs"]
+mod profile_schema;
+
 #[cfg(feature = "embedded-config")]
 const EMBEDDED_JSON: &str = include_str!(concat!(env!("OUT_DIR"), "/embedded-config.json"));
 
@@ -78,57 +82,17 @@ struct EmbeddedEnvelope {
 
 #[cfg(feature = "embedded-config")]
 fn parse(json: &str) -> Result<EmbeddedProfile, String> {
-    let value: serde_json::Value =
-        serde_json::from_str(json).map_err(|error| format!("invalid JSON: {error}"))?;
-    reject_credentials(&value)?;
-    let envelope: EmbeddedEnvelope =
-        serde_json::from_value(value).map_err(|error| error.to_string())?;
+    let canonical = profile_schema::canonicalize(json).map_err(str::to_string)?;
+    let envelope: EmbeddedEnvelope = serde_json::from_str(&canonical)
+        .map_err(|_| "invalid canonical managed configuration".to_string())?;
     if envelope.format != "kmaruda-laps/config" {
-        return Err(format!("unexpected format: {}", envelope.format));
+        return Err("unexpected managed profile format".to_string());
     }
     Ok(EmbeddedProfile {
         config: envelope.config,
         name: envelope.profile,
         revision: envelope.revision,
     })
-}
-
-#[cfg(feature = "embedded-config")]
-fn reject_credentials(value: &serde_json::Value) -> Result<(), String> {
-    let mut offenders = Vec::new();
-    collect_credential_keys(value, &mut offenders);
-    if offenders.is_empty() {
-        Ok(())
-    } else {
-        Err(format!(
-            "credentials are not allowed in the embedded profile: {}",
-            offenders.join(", ")
-        ))
-    }
-}
-
-#[cfg(feature = "embedded-config")]
-fn collect_credential_keys(value: &serde_json::Value, offenders: &mut Vec<String>) {
-    match value {
-        serde_json::Value::Object(map) => {
-            for (key, child) in map {
-                let lowered = key.to_lowercase();
-                if lowered.contains("password")
-                    || lowered.contains("secret")
-                    || lowered.contains("credential")
-                {
-                    offenders.push(key.clone());
-                }
-                collect_credential_keys(child, offenders);
-            }
-        }
-        serde_json::Value::Array(items) => {
-            for item in items {
-                collect_credential_keys(item, offenders);
-            }
-        }
-        _ => {}
-    }
 }
 
 #[cfg(all(test, feature = "embedded-config"))]
@@ -173,25 +137,28 @@ mod tests {
     fn embedded_profile_rejects_wrong_format() {
         let error = parse(r#"{"format": "kmaruda-phonebook/config", "config": {}}"#)
             .expect_err("wrong format");
-        assert!(error.contains("unexpected format"), "{error}");
+        assert!(
+            error.contains("unexpected managed profile format"),
+            "{error}"
+        );
     }
 
     #[test]
     fn embedded_profile_rejects_invalid_json() {
         let error = parse("not json").expect_err("invalid JSON");
-        assert!(error.contains("invalid JSON"), "{error}");
+        assert!(error.contains("invalid managed profile JSON"), "{error}");
     }
 
     #[test]
     fn embedded_profile_rejects_missing_format() {
         let error = parse(r#"{"config": {}}"#).expect_err("missing format");
-        assert!(error.contains("format"), "{error}");
+        assert!(error.contains("schema"), "{error}");
     }
 
     #[test]
     fn embedded_profile_rejects_missing_config() {
         let error = parse(r#"{"format": "kmaruda-laps/config"}"#).expect_err("missing config");
-        assert!(error.contains("config"), "{error}");
+        assert!(error.contains("schema"), "{error}");
     }
 
     #[test]
@@ -199,7 +166,8 @@ mod tests {
         let error =
             parse(r#"{"format": "kmaruda-laps/config", "config": {"bindPassword": "hunter2"}}"#)
                 .expect_err("credentials");
-        assert!(error.contains("bindPassword"), "{error}");
+        assert!(error.contains("schema"), "{error}");
+        assert!(!error.contains("hunter2"));
     }
 
     #[test]
@@ -208,7 +176,7 @@ mod tests {
             r#"{"format": "kmaruda-laps/config", "config": {}, "extra": [{"clientSecret": "x"}]}"#,
         )
         .expect_err("nested credentials");
-        assert!(error.contains("clientSecret"), "{error}");
+        assert!(error.contains("schema"), "{error}");
     }
 
     #[test]
