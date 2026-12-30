@@ -18,6 +18,12 @@
   <img alt="MIT license" src="https://img.shields.io/badge/license-MIT-3a3a3a?style=flat-square">
 </p>
 
+<p align="center">
+  <img src="images/product-demo.gif" alt="KMAruda LAPS: computer search, masked result and audit log" width="100%">
+  <br>
+  <sub>Browser demo with fictional computer and audit data. <a href="images/product-demo-still.png">View still screenshot.</a></sub>
+</p>
+
 ---
 
 > [!NOTE]
