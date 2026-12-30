@@ -29,54 +29,65 @@ const ConfigContext = createContext<ConfigContextType | undefined>(undefined);
 export function ConfigProvider({ children }: { children: React.ReactNode }) {
     const [config, setConfig] = useState<AppConfig>(DEFAULT_CONFIG);
     const [isLoaded, setIsLoaded] = useState(false);
-    // Save queue: serialized chain so stale responses can't overwrite newer state.
-    const saveChain = useRef<Promise<AppConfig | null>>(Promise.resolve(null));
-    // Sequence counter: stale refresh responses (earlier requests) are ignored.
-    const refreshSeq = useRef(0);
+    // Serialize reads as well as writes so an earlier load cannot restore
+    // stale settings (including the selected transport) after a newer save.
+    const operationChain = useRef<Promise<void>>(Promise.resolve());
 
-    const refresh = useCallback(async () => {
-        const seq = ++refreshSeq.current;
-        try {
-            const loaded = await tauriInvoke<AppConfig>('load_config');
-            if (seq !== refreshSeq.current) return;
-            const merged = { ...DEFAULT_CONFIG, ...loaded };
-            setTestModeActive(merged.testMode === true);
-            applyLanguage(merged.language);
-            setConfig(merged);
-        } catch (err) {
-            if (seq !== refreshSeq.current) return;
-            console.error('Не удалось загрузить конфигурацию:', err);
-            toast.error(toIpcError(err).message, { id: 'config-load-error' });
-        } finally {
-            if (seq === refreshSeq.current) {
-                setIsLoaded(true);
-            }
-        }
+    const enqueue = useCallback(<T,>(operation: () => Promise<T>): Promise<T> => {
+        const request = operationChain.current.then(operation);
+        // Keep the queue usable even if an operation rejects.
+        operationChain.current = request.then(
+            () => undefined,
+            () => undefined,
+        );
+        return request;
     }, []);
+
+    const applyConfig = useCallback((loaded: AppConfig) => {
+        const merged = { ...DEFAULT_CONFIG, ...loaded };
+        setTestModeActive(merged.testMode === true);
+        applyLanguage(merged.language);
+        setConfig(merged);
+        return merged;
+    }, []);
+
+    const refresh = useCallback(
+        () =>
+            enqueue(async () => {
+                try {
+                    const loaded = await tauriInvoke<AppConfig>('load_config');
+                    applyConfig(loaded);
+                } catch (err) {
+                    toast.error(toIpcError(err).message, { id: 'config-load-error' });
+                } finally {
+                    setIsLoaded(true);
+                }
+            }),
+        [applyConfig, enqueue],
+    );
 
     useEffect(() => {
         void refresh();
     }, [refresh]);
 
-    const saveConfig = useCallback(async (next: SaveConfigRequest, options?: { silent?: boolean }) => {
-        const request = saveChain.current.then(() => tauriInvoke<AppConfig>('save_config', { config: next }));
-        saveChain.current = request.catch(() => null);
-        try {
-            const saved = await request;
-            const merged = { ...DEFAULT_CONFIG, ...saved };
-            setTestModeActive(merged.testMode === true);
-            applyLanguage(merged.language);
-            setConfig(merged);
-            if (!options?.silent) {
-                toast.success(t('settings.saveSuccess'), { id: 'config-save' });
-            }
-            return merged;
-        } catch (err) {
-            const ipcError = toIpcError(err);
-            toast.error(ipcError.message || t('settings.saveError'), { id: 'config-save' });
-            return null;
-        }
-    }, []);
+    const saveConfig = useCallback(
+        (next: SaveConfigRequest, options?: { silent?: boolean }) =>
+            enqueue(async () => {
+                try {
+                    const saved = await tauriInvoke<AppConfig>('save_config', { config: next });
+                    const merged = applyConfig(saved);
+                    if (!options?.silent) {
+                        toast.success(t('settings.saveSuccess'), { id: 'config-save' });
+                    }
+                    return merged;
+                } catch (err) {
+                    const ipcError = toIpcError(err);
+                    toast.error(ipcError.message || t('settings.saveError'), { id: 'config-save' });
+                    return null;
+                }
+            }),
+        [applyConfig, enqueue],
+    );
 
     return (
         <ConfigContext.Provider value={{ config, saveConfig, refresh, isLoaded }}>{children}</ConfigContext.Provider>
