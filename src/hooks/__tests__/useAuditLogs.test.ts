@@ -119,4 +119,17 @@ describe('useAuditLogs', () => {
         expect(result.current.isLoading).toBe(false);
         expect(ipc.invoke).toHaveBeenCalledTimes(4);
     });
+
+    it('marks readable partial history and clears the warning after a successful retry', async () => {
+        ipc.invoke
+            .mockResolvedValueOnce({ entries: [first], total: 1, incomplete: true })
+            .mockResolvedValueOnce({ entries: [second], total: 1, incomplete: false });
+        const { result } = renderHook(useAuditLogs);
+        await waitFor(() => expect(result.current.incomplete).toBe(true));
+        expect(result.current.logs).toEqual([first]);
+        expect(result.current.error).toBeNull();
+        await act(async () => result.current.refresh());
+        expect(result.current.incomplete).toBe(false);
+        expect(result.current.logs).toEqual([second]);
+    });
 });

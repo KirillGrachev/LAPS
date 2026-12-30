@@ -11,6 +11,7 @@ export function useAuditLogs() {
     const [page, setPage] = useState(0);
     const [isLoading, setIsLoading] = useState(true);
     const [error, setError] = useState<string | null>(null);
+    const [incomplete, setIncomplete] = useState(false);
     const requestId = useRef(0);
     const inFlight = useRef<{ page: number; promise: Promise<void> } | null>(null);
 
@@ -20,6 +21,7 @@ export function useAuditLogs() {
         const currentRequest = ++requestId.current;
         setIsLoading(true);
         setError(null);
+        setIncomplete(false);
         // Defer invocation until the in-flight reference has been installed.
         const promise = Promise.resolve().then(async () => {
             try {
@@ -30,6 +32,7 @@ export function useAuditLogs() {
                 if (currentRequest !== requestId.current) return;
                 setTotal(result.total);
                 setLogs(result.entries);
+                setIncomplete(result.incomplete === true);
 
                 // If the page went empty after an update, fall back to the first page.
                 if (result.entries.length === 0 && pageIndex > 0) setPage(0);
@@ -72,6 +75,7 @@ export function useAuditLogs() {
         totalPages,
         isLoading,
         error,
+        incomplete,
         refresh,
         setPage,
         openFolder,

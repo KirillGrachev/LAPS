@@ -64,6 +64,22 @@ If the screen repeats, collect diagnostics and attach the application log.
 
 ## Logs
 
+**AUDIT_INCOMPLETE:** The audit view is showing readable records only. One or
+more records or media could not be decoded, exceeded a safety limit, or could
+not be opened; the displayed total is not the complete history. The reader
+retains at most 1 MiB per physical record and examines up to 20 MiB decoded per
+medium (twice the 10 MiB live rotation limit), plus at most the 14 newest
+archives and the current log. These limits prevent malformed media from
+holding the audit lock indefinitely. Overlong rows are skipped, not removed,
+and an unreadable medium does not hide readable records in other media.
+
+Use the log folder to investigate with an authorized administrator. Keep the
+original media intact, preserve a backup, and restore only a verified valid
+copy if repair is necessary. A refresh retries incomplete history; complete
+history remains cached. The reader never deletes or rewrites files. Do not
+interpret a partial result as proof that no other audit events occurred.
+
+
 - Application log: `%APPDATA%\KMAruda LAPS\logs\app.log.YYYY-MM-DD` (daily file), and
   the console when the app is started from a terminal. The default filter is
   `info`; set `RUST_LOG=app_lib=debug` for details. Passwords are never logged.

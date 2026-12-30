@@ -29,6 +29,7 @@
 //! of the operation, the target computer, the subject and the result.
 
 mod model;
+mod reader;
 pub use model::{AuditAction, AuditEvent, AuditPage};
 
 use std::fs::{self, File, OpenOptions};
@@ -45,6 +46,7 @@ use zeroize::Zeroizing;
 
 use crate::error::AppError;
 use crate::services::secure;
+use reader::{read_bounded_line, AuditLine};
 
 /// Prefix/suffix of the gzip archive name for past runs:
 /// `audit-2026-10-05-134207.log.gz` (like Minecraft's latest.log: the
@@ -56,6 +58,12 @@ const MAX_ARCHIVES: usize = 14;
 /// Guard against anomalous volumes within one run: once exceeded, the file
 /// also goes to the archive and the log continues from a clean slate.
 const MID_RUN_MAX_BYTES: u64 = 10 * 1024 * 1024;
+/// Bound one physical record; ordinary sealed events are much smaller.
+/// A longer legacy record remains on disk but the view marks it unreadable.
+const MAX_AUDIT_RECORD_BYTES: usize = 1024 * 1024;
+/// Twice the normal rotation limit leaves headroom for the last append and
+/// legacy media while bounding decompression under the logger mutex.
+const MAX_AUDIT_SOURCE_BYTES: usize = 2 * MID_RUN_MAX_BYTES as usize;
 const LOG_FILE: &str = "audit.log";
 
 /// File header: written once at creation, explains the columns.
@@ -145,10 +153,9 @@ fn parse_line(line: &str) -> Option<AuditEvent> {
     let decrypted = match secure::open_text(raw) {
         Ok(Some(text)) => text,
         Ok(None) => Zeroizing::new(raw.to_string()),
-        Err(e) => {
-            warn!(error = %e, "пропущена нерасшифрованная строка журнала аудита");
-            return None;
-        }
+        // A bad sealed record is counted by the reader; do not log its
+        // raw error (or emit one warning per row on a damaged medium).
+        Err(_) => return None,
     };
     let line = decrypted.as_str();
     if line.starts_with('{') {
@@ -587,7 +594,11 @@ impl AuditLogger {
         if let Some(events) = self.cached_events() {
             let total = events.len();
             let entries = events.iter().skip(offset).take(limit).cloned().collect();
-            return Ok(AuditPage { entries, total });
+            return Ok(AuditPage {
+                entries,
+                total,
+                incomplete: false,
+            });
         }
 
         let mut total = 0usize;
@@ -597,34 +608,78 @@ impl AuditLogger {
         // `offset + limit` entries. The expensive part (DPAPI) is paid
         // anyway, and all subsequent pages are served from the cache.
         let mut events: Vec<KeptEvent> = Vec::new();
+        let mut incomplete = false;
         let mut sources: Vec<PathBuf> = self.archives();
+        if sources.len() > MAX_ARCHIVES {
+            // Retention normally ensures this; do not silently include an
+            // unbounded number of unexpected files and do not delete them.
+            warn!(
+                archives = sources.len(),
+                "Audit archive count exceeds retention"
+            );
+            sources.truncate(MAX_ARCHIVES);
+            incomplete = true;
+        }
         sources.reverse();
         sources.push(self.log_path());
+        let mut row = Vec::new();
 
-        for path in sources {
-            let reader: Box<dyn BufRead> = match path
+        for (index, path) in sources.into_iter().enumerate() {
+            let is_archive = path
                 .file_name()
                 .and_then(|name| name.to_str())
                 .map(|name| name.ends_with(ARCHIVE_SUFFIX))
-                .unwrap_or(false)
-            {
-                true => {
-                    let Ok(file) = File::open(&path) else {
-                        continue;
-                    };
-                    Box::new(BufReader::new(GzDecoder::new(file)))
-                }
-                false => {
-                    let Ok(file) = File::open(&path) else {
-                        continue;
-                    };
-                    Box::new(BufReader::new(file))
+                .unwrap_or(false);
+            let file = match File::open(&path) {
+                Ok(file) => file,
+                // The live log need not exist before the first audit event.
+                Err(err) if !is_archive && err.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(_) => {
+                    incomplete = true;
+                    warn!(source = index + 1, "Audit source could not be opened");
+                    continue;
                 }
             };
-            let mut skipped = 0u32;
-            for line in reader.lines() {
-                let Ok(line) = line else { continue };
-                match parse_line(&line) {
+            let mut reader: Box<dyn BufRead> = if is_archive {
+                Box::new(BufReader::new(GzDecoder::new(file)))
+            } else {
+                Box::new(BufReader::new(file))
+            };
+            let mut remaining = MAX_AUDIT_SOURCE_BYTES;
+            let mut skipped = 0usize;
+            let mut oversized = 0usize;
+            loop {
+                match read_bounded_line(
+                    reader.as_mut(),
+                    &mut row,
+                    MAX_AUDIT_RECORD_BYTES,
+                    &mut remaining,
+                ) {
+                    Ok(AuditLine::Record) => {}
+                    Ok(AuditLine::Oversized) => {
+                        oversized += 1;
+                        continue;
+                    }
+                    Ok(AuditLine::End) => break,
+                    Ok(AuditLine::BudgetExhausted) => {
+                        incomplete = true;
+                        warn!(
+                            source = index + 1,
+                            "Audit source reached decoded byte limit"
+                        );
+                        break;
+                    }
+                    Err(_) => {
+                        incomplete = true;
+                        warn!(source = index + 1, "Audit source read failed");
+                        break;
+                    }
+                }
+                let Ok(line) = std::str::from_utf8(&row) else {
+                    skipped += 1;
+                    continue;
+                };
+                match parse_line(line) {
                     Some(event) => {
                         total += 1;
                         seq += 1;
@@ -638,11 +693,13 @@ impl AuditLogger {
                     None => {}
                 }
             }
-            if skipped > 0 {
+            if skipped > 0 || oversized > 0 {
+                incomplete = true;
+                // Only counts and source ordinal; never raw record, paths or
+                // decoder error text.
                 warn!(
-                    skipped,
-                    path = %path.display(),
-                    "пропущены нечитаемые строки журнала аудита"
+                    source = index + 1,
+                    skipped, oversized, "Audit source contains unreadable rows"
                 );
             }
         }
@@ -650,13 +707,19 @@ impl AuditLogger {
         events.sort_by(|a, b| b.ts.cmp(&a.ts).then(b.seq.cmp(&a.seq)));
         let events: Vec<AuditEvent> = events.into_iter().map(|e| e.event).collect();
         let entries = events.iter().skip(offset).take(limit).cloned().collect();
-        // Cache the full list in delivery order: while the media are
-        // unchanged, pages and `total` are served from here.
-        *self
-            .cache
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(Arc::new(events));
-        Ok(AuditPage { entries, total })
+        // Cache complete history only. A partial read must be retried
+        // on refresh so an operator can repair/restore media without restarting.
+        if !incomplete {
+            *self
+                .cache
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(Arc::new(events));
+        }
+        Ok(AuditPage {
+            entries,
+            total,
+            incomplete,
+        })
     }
 }
 

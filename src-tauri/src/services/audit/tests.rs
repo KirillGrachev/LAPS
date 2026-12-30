@@ -397,6 +397,7 @@ fn skips_corrupted_and_foreign_lines() {
     );
 
     let _ = fs::remove_dir_all(&dir);
+    assert!(page.incomplete);
 }
 
 #[test]
@@ -591,4 +592,58 @@ fn actor_uses_environment_or_bind_dn() {
         "CN=svc-laps,OU=Service,DC=company,DC=ru"
     );
     assert!(!current_actor(true, None).is_empty());
+}
+
+#[test]
+fn incomplete_audit_history_keeps_readable_rows_and_retries() {
+    let dir = temp_dir("bounded-read");
+    let logger = AuditLogger::new(dir.clone());
+    let fixture = |target: &str, timestamp: &str| {
+        let mut event =
+            AuditLogger::event("SYNTHETIC".into(), AuditAction::Search, target.into(), "OK");
+        event.ts = timestamp.into();
+        serde_json::to_string(&event).unwrap()
+    };
+    let first = fixture("OLD", "2030-01-01T10:00:00.000+00:00");
+    let last = fixture("NEW", "2030-01-01T11:00:00.000+00:00");
+    let mut bytes = format!("{first}\n").into_bytes();
+    bytes.extend(std::iter::repeat_n(b'x', MAX_AUDIT_RECORD_BYTES + 1));
+    bytes.extend_from_slice(b"\n\xffbad\n");
+    bytes.extend_from_slice(last.as_bytes());
+    fs::write(logger.log_path(), bytes).unwrap();
+
+    let page = logger.list(2, 0).unwrap();
+    assert!(page.incomplete);
+    assert_eq!(page.total, 2);
+    assert_eq!(page.entries[0].target, "NEW");
+    assert_eq!(page.entries[1].target, "OLD");
+    assert!(logger.cached_events().is_none());
+    let older = logger.list(1, 1).unwrap();
+    assert_eq!(older.entries[0].target, "OLD");
+
+    // Repair the synthetic test media; partial history must not be cached.
+    fs::write(logger.log_path(), format!("{first}\n{last}\n")).unwrap();
+    let repaired = logger.list(2, 0).unwrap();
+    assert!(!repaired.incomplete);
+    assert_eq!(repaired.total, 2);
+    assert!(logger.cached_events().is_some());
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_broken_synthetic_archive_does_not_hide_the_live_log() {
+    let dir = temp_dir("archive-io-error");
+    let logger = AuditLogger::new(dir.clone());
+    let bad_archive = dir.join(format!("{ARCHIVE_PREFIX}20260101-120000{ARCHIVE_SUFFIX}"));
+    // Deliberately invalid fixture, never a real log.
+    fs::write(bad_archive, b"synthetic unreadable archive").unwrap();
+    let event = AuditLogger::event("SYNTHETIC".into(), AuditAction::Search, "LIVE".into(), "OK");
+    fs::write(logger.log_path(), serde_json::to_string(&event).unwrap()).unwrap();
+
+    let page = logger.list(10, 0).unwrap();
+    assert!(page.incomplete);
+    assert_eq!(page.entries.len(), 1);
+    assert_eq!(page.entries[0].target, "LIVE");
+    assert!(logger.cached_events().is_none());
+    let _ = fs::remove_dir_all(&dir);
 }

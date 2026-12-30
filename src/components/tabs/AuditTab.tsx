@@ -59,7 +59,8 @@ function SkeletonRows({ count }: { count: number }) {
 
 export function AuditTab() {
     const { t, language } = useTranslation();
-    const { logs, total, page, totalPages, isLoading, error, refresh, setPage, openFolder } = useAuditLogs();
+    const { logs, total, page, totalPages, isLoading, error, incomplete, refresh, setPage, openFolder } =
+        useAuditLogs();
     const scrollRef = useRef<HTMLDivElement>(null);
     const pendingScrollTop = useRef<number | null>(null);
     const wasLoading = useRef(false);
@@ -198,6 +199,15 @@ export function AuditTab() {
                     </div>
                 )}
 
+                {incomplete && (
+                    <div
+                        role="alert"
+                        className="shrink-0 rounded-lg border border-amber-500/25 bg-amber-500/5 px-4 py-3 text-ui-sm font-bold text-amber-600 dark:text-amber-400"
+                    >
+                        {t('errors.AUDIT_ERROR')} <span className="font-mono">(AUDIT_INCOMPLETE)</span>
+                    </div>
+                )}
+
                 {error && (
                     <div className="shrink-0 rounded-lg border border-red-500/25 bg-red-500/5 px-4 py-3 text-ui-base font-bold text-red-500">
                         {error}
@@ -229,9 +239,11 @@ export function AuditTab() {
                                         <div className="h-full flex flex-col items-center justify-center gap-3 text-muted-foreground">
                                             <ScrollText size={36} className="opacity-25" />
                                             <span className="text-ui-md font-black uppercase tracking-tight">
-                                                {t('audit.emptyTitle')}
+                                                {t(incomplete ? 'errors.AUDIT_ERROR' : 'audit.emptyTitle')}
                                             </span>
-                                            <span className="text-ui-base font-medium">{t('audit.emptyText')}</span>
+                                            {!incomplete && (
+                                                <span className="text-ui-base font-medium">{t('audit.emptyText')}</span>
+                                            )}
                                         </div>
                                     </TableCell>
                                 </TableRow>
@@ -300,7 +312,9 @@ export function AuditTab() {
 
                 <div className="flex shrink-0 flex-wrap items-center justify-between gap-3 px-1 pb-2 pt-1">
                     <span className="text-ui-sm font-bold text-muted-foreground">
-                        {isLoading ? t('app.loading') : t('audit.shownOf', { shown: logs.length, total })}
+                        {isLoading
+                            ? t('app.loading')
+                            : t('audit.shownOf', { shown: logs.length, total: incomplete ? `?${total}` : total })}
                     </span>
                     <div className="flex items-center gap-1">
                         <button

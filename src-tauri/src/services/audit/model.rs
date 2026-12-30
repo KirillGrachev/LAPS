@@ -85,4 +85,6 @@ pub struct AuditPage {
     pub entries: Vec<AuditEvent>,
     /// Total entries in the log (for pagination).
     pub total: usize,
+    /// Some media or records were unreadable; total counts readable entries only.
+    pub incomplete: bool,
 }
