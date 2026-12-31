@@ -4,6 +4,18 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.6.4]
+
+### Security and reliability
+
+- Bound diagnostic exports to one active operation, recognized files, directory and file-count limits, per-file and total byte budgets. Report incomplete exports explicitly; preserve files in their stored format and do not include unknown configuration files.
+- Bound audit archive discovery to 4,096 entries and read at most 14 archives. Report incomplete inventory or history and skip retention deletion when the inventory is incomplete instead of guessing which files are safe to remove.
+- Complete and synchronize rotated audit archives before publishing without replacing an existing file. Preserve the active log on publication or verification failures; a complete archive may remain if source deletion fails. These safeguards do not guarantee durability after power loss or protection from a process running as the same user.
+
+### Performance
+
+- A synthetic overflow inventory test classified 4,096 entries instead of retaining 40,000 paths (5.223 ms versus 55.521 ms in that run). The bounded result is deliberately incomplete, so this is not an equivalent full-history or filesystem benchmark.
+
 ## [2.6.3]
 
 ### Security and reliability
@@ -427,6 +439,8 @@ All notable changes to this project are documented here. The format follows
   local audit and a Russian/English interface. The AD layer used PowerShell
   scripts and the system LAPS module.
 
+[2.6.4]: https://github.com/KirillGrachev/LAPS/compare/v2.6.3...v2.6.4
+[2.6.3]: https://github.com/KirillGrachev/LAPS/compare/v2.6.2...v2.6.3
 [2.6.2]: https://github.com/KirillGrachev/LAPS/compare/v2.6.1...v2.6.2
 [2.4.0]: https://github.com/KirillGrachev/LAPS/compare/v2.3.1...v2.4.0
 [2.3.1]: https://github.com/KirillGrachev/LAPS/compare/v2.3.0...v2.3.1

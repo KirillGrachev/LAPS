@@ -27,7 +27,7 @@
 ---
 
 > [!NOTE]
-> **Status: 2.3.1.** The native LDAP path, password rotation, audit journal and
+> **Status: 2.6.4.** The native LDAP path, password rotation, audit journal and
 > encrypted Windows LAPS decryption are implemented and covered by unit tests
 > and a browser end-to-end flow. Actual KDS decryption has not been verified
 > against a live domain in CI: run the checklist in [TESTING.md](TESTING.md) in
