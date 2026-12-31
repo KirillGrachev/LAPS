@@ -4,6 +4,22 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.6.2]
+
+### Security and reliability
+
+- Serialize configuration operations and audit refreshes; avoid stale results and duplicate requests.
+- Bound audit journal reads and report incomplete data safely without repeatedly reading a damaged source.
+- Reject invalid embedded managed configuration before compiling the application.
+- Bind authenticated LDAP sessions to the exact effective connection policy; invalidate stale responses and clear obsolete secrets when the policy changes.
+- Resolve the Windows LAPS module using the operating system's absolute system directory, with no guessed installation-path fallback.
+- Update vulnerable Rust and JavaScript dependencies (including zbus, zvariant, minimatch and js-yaml).
+- Run OSV scanning on pull requests as well as main. Validate release versions, exact commit checks, installer completeness and uploaded digests before publishing.
+
+### Documentation
+
+- Replace the README demonstration with a clean application-only preview.
+
 ## [2.6.1] - 2026-12-29
 
 ### Fixed
@@ -399,6 +415,7 @@ All notable changes to this project are documented here. The format follows
   local audit and a Russian/English interface. The AD layer used PowerShell
   scripts and the system LAPS module.
 
+[2.6.2]: https://github.com/KirillGrachev/LAPS/compare/v2.6.1...v2.6.2
 [2.4.0]: https://github.com/KirillGrachev/LAPS/compare/v2.3.1...v2.4.0
 [2.3.1]: https://github.com/KirillGrachev/LAPS/compare/v2.3.0...v2.3.1
 [2.3.0]: https://github.com/KirillGrachev/LAPS/compare/v2.2.0...v2.3.0
