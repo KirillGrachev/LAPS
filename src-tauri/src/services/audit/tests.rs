@@ -1132,7 +1132,7 @@ fn migration_reader_enforces_exact_row_and_decoded_boundaries() {
     .contains("AUDIT_MIGRATION_ROW_LIMIT"));
 
     let mut exact_source = vec![b'x'; MAX_AUDIT_SOURCE_BYTES];
-    for row in exact_source.chunks_exact_mut(1024) {
+    for row in exact_source.as_chunks_mut::<1024>().0 {
         row[0] = b'#';
         row[1023] = b'\n';
     }
