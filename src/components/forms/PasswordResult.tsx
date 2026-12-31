@@ -10,6 +10,7 @@ import { ExpirationStatusLine } from './ExpirationStatusLine';
 
 export interface PasswordResultProps {
     result: LapsInfo | null;
+    busy?: boolean;
     /** true - the password actually reached the clipboard. */
     copyPassword: () => Promise<boolean>;
 }
@@ -24,7 +25,7 @@ const MASK_LENGTH = 16;
  * Result card: computer, password (mask/show/copy),
  * one metadata line and diagnostics for encrypted storage.
  */
-export function PasswordResult({ result, copyPassword }: PasswordResultProps) {
+export function PasswordResult({ result, copyPassword, busy = false }: PasswordResultProps) {
     const { t, language } = useTranslation();
     const [isVisible, setIsVisible] = useState(false);
     const [copied, setCopied] = useState(false);
@@ -37,7 +38,7 @@ export function PasswordResult({ result, copyPassword }: PasswordResultProps) {
         setIsVisible(false);
         setCopied(false);
         setCopying(false);
-    }, [result?.dn, result?.password]);
+    }, [result?.dn, result?.password, busy]);
 
     // The revealed password re-masks itself after 30 seconds.
     useEffect(() => {
@@ -56,6 +57,7 @@ export function PasswordResult({ result, copyPassword }: PasswordResultProps) {
 
     const handleCopy = async () => {
         // Don't show "Ready" if clipboard.writeText failed.
+        if (busy || copying) return;
         setCopying(true);
         try {
             setCopied(await copyPassword());
@@ -110,7 +112,7 @@ export function PasswordResult({ result, copyPassword }: PasswordResultProps) {
                             value={
                                 result.password === null
                                     ? t('search.encrypted.notDecrypted')
-                                    : isVisible
+                                    : isVisible && !busy
                                       ? result.password
                                       : '•'.repeat(MASK_LENGTH)
                             }
@@ -120,6 +122,7 @@ export function PasswordResult({ result, copyPassword }: PasswordResultProps) {
                         {result.password !== null && (
                             <button
                                 type="button"
+                                disabled={busy}
                                 onClick={() => setIsVisible(!isVisible)}
                                 aria-label={isVisible ? t('app.hide') : t('app.show')}
                                 aria-pressed={isVisible}
@@ -138,7 +141,7 @@ export function PasswordResult({ result, copyPassword }: PasswordResultProps) {
                         variant={copied ? 'primary' : 'outline'}
                         type="button"
                         onClick={() => void handleCopy()}
-                        disabled={!result.password}
+                        disabled={!result.password || busy || copying}
                         aria-label={copied ? t('app.ready') : t('search.copyBtn')}
                         aria-busy={copying}
                         className={`relative font-bold h-[48px] sm:h-[52px] px-6 transition-colors w-full sm:w-[180px] sm:min-w-[180px] flex-shrink-0 ${
