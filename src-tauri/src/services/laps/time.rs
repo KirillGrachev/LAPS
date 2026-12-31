@@ -81,17 +81,27 @@ pub fn parse_local_naive_to_filetime(raw: &str) -> Option<i64> {
         .iter()
         .find_map(|f| PrimitiveDateTime::parse(trimmed, *f).ok())?;
 
-    // Probe offsets around the instant instead of treating it as naive UTC;
-    // otherwise a daylight-saving transition can shift the result by an hour.
+    resolve_local_naive(naive, |instant| UtcOffset::local_offset_at(instant).ok())
+}
+
+/// Resolve a local wall-clock value using observed offsets around the full
+/// possible UTC displacement. Recheck each candidate, and fail closed if an
+/// offset probe is unavailable rather than guessing an unambiguous instant.
+fn resolve_local_naive(
+    naive: PrimitiveDateTime,
+    mut offset_at: impl FnMut(OffsetDateTime) -> Option<UtcOffset>,
+) -> Option<i64> {
     let probe = naive.assume_utc();
     let mut offsets = Vec::new();
-    for delta in [-Duration::hours(1), Duration::ZERO, Duration::hours(1)] {
-        if let Ok(offset) = UtcOffset::local_offset_at(probe + delta) {
-            offsets.push(offset);
-            for shift in [-3600, 3600] {
-                if let Ok(shifted) = UtcOffset::from_whole_seconds(offset.whole_seconds() + shift) {
-                    offsets.push(shifted);
-                }
+    // Observe both sides of typical clock changes, including non-hour DST
+    // changes and zones far from UTC. This is not a full timezone database.
+    for hours in [-26, -13, -1, 0, 1, 13, 26] {
+        let instant = probe.checked_add(Duration::hours(hours))?;
+        let offset = offset_at(instant)?;
+        offsets.push(offset);
+        for shift in [-3600, 3600] {
+            if let Ok(shifted) = UtcOffset::from_whole_seconds(offset.whole_seconds() + shift) {
+                offsets.push(shifted);
             }
         }
     }
@@ -101,23 +111,23 @@ pub fn parse_local_naive_to_filetime(raw: &str) -> Option<i64> {
     let mut candidates = Vec::new();
     for offset in offsets {
         let instant = naive.assume_offset(offset);
-        let Ok(actual) = UtcOffset::local_offset_at(instant) else {
-            continue;
-        };
+        let actual = offset_at(instant)?;
         if actual != offset {
             continue;
         }
-        let local = instant.to_offset(actual);
+        let local = instant.checked_to_offset(actual)?;
         if local.date() == naive.date() && local.time() == naive.time() {
             candidates.push(instant);
         }
     }
     candidates.sort_unstable();
     candidates.dedup();
-    // 0 - nonexistent time, 2 - ambiguous: both cases are rejected.
-    (candidates.len() == 1)
-        .then_some(candidates[0])
-        .and_then(utc_to_filetime)
+    // A gap (zero), fold (multiple), or unavailable offset is invalid. The
+    // slice match does not eagerly index an empty candidate vector.
+    match candidates.as_slice() {
+        [instant] => utc_to_filetime(*instant),
+        _ => None,
+    }
 }
 
 /// FILETIME -> RFC 3339 in the local timezone (frontend contract).
@@ -252,6 +262,67 @@ mod tests {
         // must not match a "similar" format.
         assert!(parse_local_naive_to_filetime("2026-02-31T12:00").is_none());
         assert!(parse_local_naive_to_filetime("2026-02-31 12:00:00").is_none());
+    }
+
+    #[test]
+    fn local_resolution_rejects_missing_offset_and_checked_probe_overflow() {
+        let naive = datetime!(2026-01-15 12:00);
+        assert_eq!(resolve_local_naive(naive, |_| None), None);
+        assert_eq!(
+            resolve_local_naive(naive, |instant| {
+                (instant != naive.assume_utc()).then_some(UtcOffset::UTC)
+            }),
+            None
+        );
+        assert_eq!(
+            resolve_local_naive(PrimitiveDateTime::MAX, |_| Some(UtcOffset::UTC)),
+            None
+        );
+        assert_eq!(
+            resolve_local_naive(PrimitiveDateTime::MIN, |_| Some(UtcOffset::UTC)),
+            None
+        );
+    }
+
+    #[test]
+    fn local_resolution_preserves_a_unique_non_hour_offset() {
+        let naive = datetime!(2026-01-15 12:34:56.1234567);
+        let offset = UtcOffset::from_whole_seconds(5 * 3600 + 45 * 60).unwrap();
+        assert_eq!(
+            resolve_local_naive(naive, |_| Some(offset)),
+            utc_to_filetime(naive.assume_offset(offset))
+        );
+    }
+
+    #[test]
+    fn local_resolution_rejects_synthetic_gap_and_fold() {
+        let standard = UtcOffset::from_whole_seconds(3600).unwrap();
+        let summer = UtcOffset::from_whole_seconds(7200).unwrap();
+        let spring = datetime!(2026-03-29 01:00 UTC);
+        let gap = resolve_local_naive(datetime!(2026-03-29 02:30), |instant| {
+            Some(if instant < spring { standard } else { summer })
+        });
+        assert_eq!(gap, None);
+        let autumn = datetime!(2026-10-25 01:00 UTC);
+        let fold = resolve_local_naive(datetime!(2026-10-25 02:30), |instant| {
+            Some(if instant < autumn { summer } else { standard })
+        });
+        assert_eq!(fold, None);
+    }
+
+    #[test]
+    fn local_resolution_rejects_half_hour_fold_far_from_utc() {
+        let summer = UtcOffset::from_whole_seconds(11 * 3600).unwrap();
+        let standard = UtcOffset::from_whole_seconds(10 * 3600 + 30 * 60).unwrap();
+        let transition = datetime!(2026-04-04 15:00 UTC);
+        let fold = resolve_local_naive(datetime!(2026-04-05 01:45), |instant| {
+            Some(if instant < transition {
+                summer
+            } else {
+                standard
+            })
+        });
+        assert_eq!(fold, None);
     }
 
     #[test]

@@ -60,6 +60,14 @@ pub fn build_rotation_mods(
     info: &LapsInfo,
     mode: &RotationMode,
 ) -> Result<Vec<Mod<String>>, AppError> {
+    build_rotation_mods_with(info, mode, time::parse_local_naive_to_filetime)
+}
+
+fn build_rotation_mods_with(
+    info: &LapsInfo,
+    mode: &RotationMode,
+    mut resolve_date: impl FnMut(&str) -> Option<i64>,
+) -> Result<Vec<Mod<String>>, AppError> {
     if !info.rotation_possible {
         return Err(AppError::NoLapsData(
             "На объекте компьютера нет атрибута срока истечения LAPS \
@@ -84,15 +92,15 @@ pub fn build_rotation_mods(
         // -WhenEffective. The agent sees an expired time at the next cycle.
         RotationMode::Now => replace_targets(targets, time::now_filetime()),
         RotationMode::At(local) => {
-            let filetime = time::parse_local_naive_to_filetime(local).ok_or_else(|| {
+            let filetime = resolve_date(local).ok_or_else(|| {
                 AppError::Validation(format!(
                     "Некорректная дата/время: {local:?}; ожидается формат ГГГГ-ММ-ДДTЧЧ:ММ"
                 ))
             })?;
             let now = time::now_filetime();
-            let min = time::parse_local_naive_to_filetime("2000-01-01T00:00").unwrap_or(0);
+            let min = resolve_date("2000-01-01T00:00");
             let max = now + MAX_FUTURE_YEARS * 366 * 24 * 3600 * 10_000_000;
-            if filetime < min || filetime > max {
+            if min.is_none_or(|minimum| filetime < minimum) || filetime > max {
                 return Err(AppError::Validation(
                     "Дата вне допустимого диапазона (2000 год .. +10 лет от сегодня)".into(),
                 ));
@@ -226,6 +234,22 @@ mod tests {
         ));
         assert!(matches!(
             build_rotation_mods(&base, &RotationMode::At("2999-01-01T00:00".into())),
+            Err(AppError::Validation(_))
+        ));
+    }
+
+    #[test]
+    fn unresolved_date_or_minimum_never_produces_modifications() {
+        let base = info(LapsFlavor::WindowsPlain, false, true, false, true);
+        let mode = RotationMode::At("2026-03-29T02:30".into());
+        assert!(matches!(
+            build_rotation_mods_with(&base, &mode, |_| None),
+            Err(AppError::Validation(_))
+        ));
+        assert!(matches!(
+            build_rotation_mods_with(&base, &mode, |date| {
+                (date != "2000-01-01T00:00").then_some(time::now_filetime())
+            }),
             Err(AppError::Validation(_))
         ));
     }
