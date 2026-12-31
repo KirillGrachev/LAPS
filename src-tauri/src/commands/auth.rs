@@ -51,9 +51,8 @@ pub async fn login(
         let _gate = state.connection_gate.lock().await;
         // A new sign-in replaces the old authentication, even when the new
         // connection policy cannot be loaded or validated.
-        if state.invalidate_session().is_some() {
-            clear_clipboard_if_secret(&state);
-        }
+        drop(state.invalidate_session());
+        clear_clipboard_if_secret(&state);
         let mut config = load_connection_config(&state).await?;
         if config.test_mode {
             return Err(AppError::NotAuthenticated);
@@ -125,9 +124,7 @@ pub async fn logout(state: State<'_, AppState>) -> Result<(), AppError> {
     let actor = {
         let _gate = state.connection_gate.lock().await;
         let actor = state.invalidate_session().map(|session| session.actor);
-        if actor.is_some() {
-            clear_clipboard_if_secret(&state);
-        }
+        clear_clipboard_if_secret(&state);
         actor
     };
     if let Some(actor) = actor {

@@ -64,6 +64,7 @@ pub fn run() {
             // `resolve_config_dir` treat the new directory as existing and
             // skip migrating settings from the previous version.
             let state = AppState::init(app.handle())?;
+            commands::system::spawn_clipboard_expiry(state.clone(), app.handle().clone());
             app.manage(state);
 
             init_tracing();
@@ -87,10 +88,40 @@ pub fn run() {
             Ok(())
         })
         .on_window_event(|window, event| match event {
-            tauri::WindowEvent::CloseRequested { .. } => {
+            tauri::WindowEvent::CloseRequested { api, .. } => {
+                use services::clipboard::CloseAction;
                 if let Some(state) = window.try_state::<AppState>() {
-                    state.audit.flush();
-                    commands::system::clear_clipboard_if_secret(&state);
+                    match state.clipboard_shutdown.begin() {
+                        CloseAction::StartCleanup => {
+                            api.prevent_close();
+                            // EmptyClipboard may notify the owning HWND. Keep
+                            // the UI message loop free while the blocking job
+                            // waits for a concurrent writer and clears its lease.
+                            let state = state.inner().clone();
+                            let window = window.clone();
+                            tauri::async_runtime::spawn(async move {
+                                let cleanup = state.clone();
+                                let _ = tokio::time::timeout(
+                                    Duration::from_secs(1),
+                                    commands::run_blocking(move || {
+                                        commands::system::close_clipboard(&cleanup);
+                                        Ok(())
+                                    }),
+                                )
+                                .await;
+                                // A stuck OS call cannot be canceled safely.
+                                // Permit shutdown after a bounded best effort.
+                                state.clipboard_shutdown.finish();
+                                let _ = window.close();
+                            });
+                            return;
+                        }
+                        CloseAction::WaitForCleanup => {
+                            api.prevent_close();
+                            return;
+                        }
+                        CloseAction::Proceed => state.audit.flush(),
+                    }
                 }
                 window_state::save(window);
             }
@@ -115,7 +146,7 @@ pub fn run() {
             commands::system::app_environment,
             commands::system::open_external,
             commands::system::write_clipboard_text,
-            commands::system::clear_clipboard_if_equals,
+            commands::system::clear_clipboard_if_current,
             commands::system::collect_diagnostics,
         ])
         .run(tauri::generate_context!())

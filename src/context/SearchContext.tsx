@@ -1,7 +1,7 @@
 import { createContext, useCallback, useContext, useLayoutEffect, useRef, useState, ReactNode } from 'react';
 import type { LapsInfo } from '../types';
 import { useSession } from './SessionContext';
-import { clearClipboardIfEquals } from '../lib/clipboard';
+import { clearLastClipboard } from '../lib/clipboard';
 
 interface SearchContextType {
     isSearching: boolean;
@@ -51,19 +51,16 @@ export function SearchProvider({ children }: { children: ReactNode }) {
         previousConnection.current = connectionKey;
         if (changed || policyChanged) sessionEpoch.current += 1;
         if (checking || (session && !policyChanged && !(changed && wasAuthenticated))) return;
-        const password = result?.password;
         setIsSearching(false);
         setIsRotating(false);
         setRotationKind(null);
-        if (password) {
-            void clearClipboardIfEquals(password).catch(() => {
-                // Clipboard may be unavailable - this is best effort.
-            });
-        }
+        void clearLastClipboard().catch(() => {
+            // Backend retains the lease and retries failed cleanup.
+        });
         setResult(null);
         setError(null);
         setLastSearchQuery('');
-    }, [checking, session, connectionKey, result?.password]);
+    }, [checking, session, connectionKey]);
 
     return (
         <SearchContext.Provider

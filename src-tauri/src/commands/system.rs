@@ -3,131 +3,209 @@
 use std::path::PathBuf;
 
 use serde::Serialize;
-use tauri::{AppHandle, Manager, State};
+use tauri::{AppHandle, Emitter, Manager, State};
 use tauri_plugin_opener::OpenerExt;
 use url::Url;
 use zeroize::Zeroizing;
 
 use crate::error::AppError;
 use crate::services::audit::current_actor;
-use crate::services::config::ConfigStore;
-use crate::state::AppState;
+use crate::state::{AppState, ClipboardSecret};
 
-use super::{run_blocking, AdSession};
+use super::{load_connection_config, run_blocking, session_guard};
 
-/// Writes to the clipboard natively, without WebView permissions.
-///
-/// In normal mode this is available only after sign-in. In test mode the
-/// session lives in the frontend, so there is no backend session, but the
-/// demo password still goes into the real clipboard via Rust, not the Web
-/// Clipboard API. The value is remembered in `AppState` so the clipboard can
-/// be cleared on app close if the auto-clear timer did not run in time.
+/// A receipt contains no secret and can only clear the matching copy.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ClipboardReceipt {
+    ticket: String,
+    clear_seconds: u32,
+}
+
+/// The native owner expires successful writes independently of the WebView.
 #[tauri::command]
 pub async fn write_clipboard_text(
     state: State<'_, AppState>,
-    text: String,
-) -> Result<(), AppError> {
-    ensure_clipboard_write_allowed(&state).await?;
-    let text = Zeroizing::new(text);
-    if let Ok(mut guard) = state.clipboard_secret.write() {
-        *guard = Some(text.clone());
+    window: tauri::WebviewWindow,
+    text: Zeroizing<String>,
+) -> Result<ClipboardReceipt, AppError> {
+    if text.is_empty() || text.len() > 64 * 1024 || text.contains('\0') {
+        return Err(AppError::Validation(
+            "Недопустимый текст буфера обмена".into(),
+        ));
     }
-    let result = run_blocking(move || set_clipboard_text(text.as_str())).await;
-    if result.is_err() {
-        if let Ok(mut guard) = state.clipboard_secret.write() {
-            *guard = None;
-        }
+    if state.clipboard_shutdown.is_closing() {
+        return Err(AppError::NotAuthenticated);
     }
-    result
-}
-
-/// Writes text to the clipboard.
-///
-/// On Windows the password must not be kept in clipboard history or the
-/// Windows cloud clipboard, so the text is set via Win32 together with the
-/// special formats that disable these features. On other platforms arboard is
-/// used (the Windows build is the primary one).
-#[cfg(windows)]
-fn set_clipboard_text(text: &str) -> Result<(), AppError> {
-    set_clipboard_text_private(text)
-}
-
-#[cfg(not(windows))]
-fn set_clipboard_text(text: &str) -> Result<(), AppError> {
-    let mut clipboard = arboard::Clipboard::new()
-        .map_err(|e| AppError::Internal(format!("буфер обмена недоступен: {e}")))?;
-    clipboard
-        .set_text(text.to_owned())
-        .map_err(|e| AppError::Internal(format!("не удалось записать буфер обмена: {e}")))
-}
-
-/// Win32 text write that disables history and cloud sync.
-#[cfg(windows)]
-fn set_clipboard_text_private(text: &str) -> Result<(), AppError> {
-    use windows::core::w;
-    use windows::Win32::System::DataExchange::{
-        CloseClipboard, EmptyClipboard, OpenClipboard, RegisterClipboardFormatW,
+    let generation = state.generation();
+    let gate = state.connection_gate.clone().lock_owned().await;
+    let config = load_connection_config(&state).await?;
+    if state.generation() != generation || (!config.test_mode && session_guard(&state).is_none()) {
+        return Err(AppError::NotAuthenticated);
+    }
+    // Move the gate into the blocking job so cancellation of the IPC future
+    // cannot allow logout/policy cleanup to race a still-running OS write.
+    let seconds = config.clipboard_clear_seconds;
+    let shared = state.clipboard_secret.clone();
+    let shutdown = state.clipboard_shutdown.clone();
+    #[cfg(windows)]
+    let owner = window
+        .hwnd()
+        .map_err(|_| AppError::Internal("Clipboard owner unavailable".into()))?
+        .0 as usize;
+    #[cfg(not(windows))]
+    let owner = {
+        let _ = window;
+        0
     };
+    run_blocking(move || {
+        let _gate = gate;
+        let mut tracker = shared.lock().unwrap_or_else(|e| e.into_inner());
+        if shutdown.is_closing() {
+            return Err(AppError::NotAuthenticated);
+        }
+        let mut closed = true;
+        let ticket = tracker
+            .write(seconds, std::time::Instant::now, |ticket| {
+                let (sequence, close_ok) = set_clipboard_text(text.as_str(), owner, ticket)?;
+                closed = close_ok;
+                Ok::<_, AppError>((text, sequence, ticket, owner))
+            })?
+            .ok_or(AppError::NotAuthenticated)?;
+        if shutdown.is_closing() {
+            // Close began during the platform call. Try to erase the successful
+            // write while the UI still pumps messages; on failure the lease is
+            // due immediately and the deferred close task can retry.
+            let _ = tracker.clear(
+                Some(ticket),
+                std::time::Instant::now(),
+                clear_platform_clipboard,
+            );
+            return Err(AppError::NotAuthenticated);
+        }
+        if !closed {
+            // SetClipboardData succeeded, so the new lease is committed even
+            // if CloseClipboard failed. Never lose track of a copied password.
+            tracker.request_cleanup(ticket, std::time::Instant::now());
+            return Err(AppError::Internal("Clipboard close failed".into()));
+        }
+        Ok(ClipboardReceipt {
+            ticket: ticket.to_string(),
+            clear_seconds: seconds,
+        })
+    })
+    .await
+}
 
-    // Another process may temporarily hold the clipboard open, so retry a few
-    // short times instead of blocking the window's main thread.
-    let mut opened = false;
+#[cfg(windows)]
+fn with_open_clipboard<T>(
+    owner: Option<usize>,
+    work: impl FnOnce() -> Result<T, AppError>,
+) -> Result<(T, bool), AppError> {
+    use crate::services::clipboard::CloseGuard;
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::System::DataExchange::{CloseClipboard, OpenClipboard};
+    let owner = owner.map(|raw| HWND(raw as *mut std::ffi::c_void));
     for _ in 0..10 {
-        if unsafe { OpenClipboard(None).is_ok() } {
-            opened = true;
-            break;
+        if unsafe { OpenClipboard(owner).is_ok() } {
+            let guard = CloseGuard::new(|| unsafe { CloseClipboard().is_ok() });
+            let result = work();
+            let closed = guard.finish();
+            return result.map(|value| (value, closed));
         }
         std::thread::sleep(std::time::Duration::from_millis(20));
     }
-    if !opened {
-        return Err(AppError::Internal("буфер обмена недоступен".into()));
-    }
-
-    let result = (|| -> Result<(), AppError> {
-        unsafe {
-            EmptyClipboard()
-                .map_err(|e| AppError::Internal(format!("не удалось очистить буфер: {e}")))?;
-
-            // DWORD 0 means do not include in history/cloud; Exclude... tells
-            // clipboard monitors to skip the whole format set.
-            for (name, value) in [
-                (w!("CanIncludeInClipboardHistory"), 0u32),
-                (w!("CanUploadToCloudClipboard"), 0u32),
-                (w!("ExcludeClipboardContentFromMonitorProcessing"), 1u32),
-            ] {
-                let format = RegisterClipboardFormatW(name);
-                if format == 0 {
-                    return Err(AppError::Internal(
-                        "не удалось зарегистрировать служебный формат буфера".into(),
-                    ));
-                }
-                set_clipboard_dword(format, value)?;
-            }
-
-            set_clipboard_text_raw(text)
-        }
-    })();
-
-    // CloseClipboard is required after a successful OpenClipboard, and on error too.
-    let _ = unsafe { CloseClipboard() };
-    result
+    Err(AppError::Internal("Clipboard unavailable".into()))
 }
 
-/// Puts a DWORD value of a registered format onto the clipboard.
 #[cfg(windows)]
-unsafe fn set_clipboard_dword(format: u32, value: u32) -> Result<(), AppError> {
+fn set_clipboard_text(
+    text: &str,
+    owner: usize,
+    ticket: u64,
+) -> Result<(Option<u32>, bool), AppError> {
+    use windows::core::w;
+    use windows::Win32::System::DataExchange::{
+        EmptyClipboard, GetClipboardSequenceNumber, RegisterClipboardFormatW,
+    };
+    // A real owner HWND is required after EmptyClipboard. Keep all three existing
+    // privacy formats; text remains the last format written.
+    if owner == 0 {
+        return Err(AppError::Internal("Clipboard owner unavailable".into()));
+    }
+    let (inside_sequence, closed) = with_open_clipboard(Some(owner), || unsafe {
+        EmptyClipboard().map_err(|e| AppError::Internal(format!("Clipboard clear failed: {e}")))?;
+        for (name, value) in [
+            (w!("CanIncludeInClipboardHistory"), 0u32),
+            (w!("CanUploadToCloudClipboard"), 0u32),
+            (w!("ExcludeClipboardContentFromMonitorProcessing"), 1u32),
+        ] {
+            let format = RegisterClipboardFormatW(name);
+            if format == 0 {
+                return Err(AppError::Internal(
+                    "Clipboard privacy format unavailable".into(),
+                ));
+            }
+            set_clipboard_value(format, value)?;
+        }
+        let marker = RegisterClipboardFormatW(w!("KMArudaLapsClipboardLease"));
+        if marker == 0 {
+            return Err(AppError::Internal(
+                "Clipboard lease format unavailable".into(),
+            ));
+        }
+        set_clipboard_value(marker, ticket)?;
+        // This is the last operation that may fail before ownership transfers.
+        // No subsequent fallible operation may discard the new lease.
+        set_clipboard_text_raw(text)?;
+        Ok(GetClipboardSequenceNumber())
+    })?;
+    // Immediate rendering is complete before closure. Capture after close as
+    // well, because the platform may add its own format; this sample alone is
+    // not trusted: clear also checks owner HWND, marker and exact text while
+    // holding the clipboard open.
+    let after_sequence = if closed {
+        unsafe { GetClipboardSequenceNumber() }
+    } else {
+        inside_sequence
+    };
+    let sequence = if after_sequence == 0 {
+        inside_sequence
+    } else {
+        after_sequence
+    };
+    Ok((Some(sequence), closed))
+}
+
+#[cfg(not(windows))]
+fn set_clipboard_text(
+    text: &str,
+    _owner: usize,
+    _ticket: u64,
+) -> Result<(Option<u32>, bool), AppError> {
+    let mut clipboard = arboard::Clipboard::new()
+        .map_err(|_| AppError::Internal("Clipboard unavailable".into()))?;
+    clipboard
+        .set_text(text.to_owned())
+        .map_err(|_| AppError::Internal("Clipboard write failed".into()))?;
+    Ok((None, true))
+}
+
+/// Writes a fixed-size clipboard format (privacy DWORD or internal lease ticket).
+#[cfg(windows)]
+unsafe fn set_clipboard_value<T: Copy>(format: u32, value: T) -> Result<(), AppError> {
     use windows::Win32::Foundation::{GlobalFree, HANDLE};
     use windows::Win32::System::DataExchange::SetClipboardData;
     use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
 
-    let hglobal = GlobalAlloc(GMEM_MOVEABLE, std::mem::size_of::<u32>())
+    let hglobal = GlobalAlloc(GMEM_MOVEABLE, std::mem::size_of::<T>())
         .map_err(|e| AppError::Internal(format!("буфер обмена: {e}")))?;
     let ptr = GlobalLock(hglobal);
     if ptr.is_null() {
         let _ = GlobalFree(Some(hglobal));
         return Err(AppError::Internal("буфер обмена: нет памяти".into()));
     }
-    std::ptr::write(ptr.cast::<u32>(), value);
+    std::ptr::write_unaligned(ptr.cast::<T>(), value);
     // For GMEM_MOVEABLE a zero GlobalUnlock result is not necessarily an error.
     let _ = GlobalUnlock(hglobal);
     if let Err(e) = SetClipboardData(format, Some(HANDLE(hglobal.0))) {
@@ -161,97 +239,228 @@ unsafe fn set_clipboard_text_raw(text: &str) -> Result<(), AppError> {
     std::ptr::copy_nonoverlapping(wide.as_ptr(), ptr.cast::<u16>(), wide.len());
     let _ = GlobalUnlock(hglobal);
     if let Err(e) = SetClipboardData(u32::from(CF_UNICODETEXT.0), Some(HANDLE(hglobal.0))) {
+        // Ownership was not transferred on failure. Wipe the allocated UTF-16
+        // text where possible before releasing it.
+        let ptr = GlobalLock(hglobal);
+        if !ptr.is_null() {
+            std::ptr::write_bytes(ptr.cast::<u8>(), 0, bytes);
+            let _ = GlobalUnlock(hglobal);
+        }
         let _ = GlobalFree(Some(hglobal));
         return Err(AppError::Internal(format!("буфер обмена: {e}")));
     }
     Ok(())
 }
 
-/// Clipboard write permission check: in normal mode only after sign-in;
-/// in test mode there is no session, but writing is allowed.
-async fn ensure_clipboard_write_allowed(state: &AppState) -> Result<(), AppError> {
-    let config_dir = state.config_dir.clone();
-    let test_mode = run_blocking(move || ConfigStore::load(&config_dir))
-        .await?
-        .test_mode;
-    if !test_mode {
-        let _session = AdSession::gated(state).await?;
-    }
-    Ok(())
-}
-
-/// Clears the clipboard only if the expected value is currently there.
-///
-/// The clipboard content is not exposed: the WebView learns only that a clear
-/// happened. No session is required so clearing works on sign-out and on
-/// session loss.
-#[tauri::command]
-pub async fn clear_clipboard_if_equals(
-    state: State<'_, AppState>,
-    expected: String,
-) -> Result<bool, AppError> {
-    let cleared = run_blocking(move || {
-        let mut clipboard = arboard::Clipboard::new()
-            .map_err(|e| AppError::Internal(format!("буфер обмена недоступен: {e}")))?;
-        match clipboard.get_text() {
-            Ok(current) if current == expected => {
-                clipboard.set_text(String::new()).map_err(|e| {
-                    AppError::Internal(format!("не удалось очистить буфер обмена: {e}"))
-                })?;
-                Ok(true)
-            }
-            Ok(_) => Ok(false),
-            Err(arboard::Error::ContentNotAvailable) => Ok(false),
-            Err(e) => Err(AppError::Internal(format!(
-                "не удалось прочитать буфер обмена: {e}"
-            ))),
-        }
-    })
-    .await?;
-    if cleared {
-        if let Ok(mut guard) = state.clipboard_secret.write() {
-            *guard = None;
-        }
-    }
-    Ok(cleared)
-}
-
-/// Synchronous clear on window close: the JS timer will not make it in time.
-///
-/// If the clipboard cannot be read, neither the clipboard nor the secret is
-/// touched: the clear will be retried on the next window close - otherwise the
-/// secret would stay in the clipboard forever and we would only learn of it
-/// from the read error.
-pub fn clear_clipboard_if_secret(state: &AppState) {
-    // Drop the read guard before the write: std RwLock does not support
-    // read->write upgrade, and holding it across the clipboard operation
-    // would deadlock.
-    let should_clear = {
-        let Ok(guard) = state.clipboard_secret.read() else {
-            return;
-        };
-        let Some(secret) = guard.as_ref() else {
-            return;
-        };
-        let Ok(mut clipboard) = arboard::Clipboard::new() else {
-            return;
-        };
-        match clipboard.get_text() {
-            Ok(current) if current == secret.as_str() => {
-                let _ = clipboard.set_text(String::new());
-                true
-            }
-            // Clipboard holds a different value: nothing to clear, the secret is no longer needed.
-            Ok(_) => true,
-            // Clipboard unavailable: keep the secret, the clear will be retried on sign-out.
-            Err(_) => false,
-        }
+/// Windows performs the sequence/text comparison and emptying inside the same
+/// exclusive clipboard-open scope. Do not clear if another application has
+/// replaced even the same text. The 32-bit OS sequence number can wrap (or
+/// return zero); require the private lease format and exact text as well.
+/// This is ownership evidence, not protection against an adversarial process
+/// that can deliberately reproduce our clipboard data.
+#[cfg(windows)]
+fn clear_platform_clipboard(secret: &ClipboardSecret) -> Result<bool, AppError> {
+    use windows::core::w;
+    use windows::Win32::Foundation::HGLOBAL;
+    use windows::Win32::System::DataExchange::{
+        EmptyClipboard, GetClipboardData, GetClipboardOwner, GetClipboardSequenceNumber,
+        IsClipboardFormatAvailable, RegisterClipboardFormatW,
     };
-    if should_clear {
-        if let Ok(mut guard) = state.clipboard_secret.write() {
-            *guard = None;
+    use windows::Win32::System::Memory::{GlobalLock, GlobalSize, GlobalUnlock};
+    use windows::Win32::System::Ole::CF_UNICODETEXT;
+    let expected = Zeroizing::new(
+        secret
+            .0
+            .encode_utf16()
+            .chain(std::iter::once(0))
+            .collect::<Vec<_>>(),
+    );
+    with_open_clipboard(None, || unsafe {
+        let sequence = GetClipboardSequenceNumber();
+        if Some(sequence) != secret.1 {
+            if sequence == 0 {
+                return Err(AppError::Internal("Clipboard sequence unavailable".into()));
+            }
+            return Ok(false);
         }
+        // The post-close sequence read may have raced an outside writer. The
+        // clipboard must still belong to our main window, not merely have the
+        // same text or a copied private format.
+        let owner = GetClipboardOwner()
+            .map_err(|_| AppError::Internal("Clipboard owner unavailable".into()))?;
+        if owner.0 as usize != secret.3 {
+            return Ok(false);
+        }
+        let marker = RegisterClipboardFormatW(w!("KMArudaLapsClipboardLease"));
+        if marker == 0 {
+            return Err(AppError::Internal(
+                "Clipboard lease format unavailable".into(),
+            ));
+        }
+        if IsClipboardFormatAvailable(marker).is_err() {
+            return Ok(false);
+        }
+        let marker_handle = GetClipboardData(marker)
+            .map_err(|_| AppError::Internal("Clipboard read failed".into()))?;
+        let marker_memory = HGLOBAL(marker_handle.0);
+        let marker_size = GlobalSize(marker_memory);
+        if marker_size == 0 {
+            return Err(AppError::Internal("Clipboard read failed".into()));
+        }
+        if marker_size < std::mem::size_of::<u64>() {
+            return Ok(false);
+        }
+        let marker_ptr = GlobalLock(marker_memory).cast::<u64>();
+        if marker_ptr.is_null() {
+            return Err(AppError::Internal("Clipboard read failed".into()));
+        }
+        let marker_matches = marker_ptr.read_unaligned() == secret.2;
+        let _ = GlobalUnlock(marker_memory);
+        if !marker_matches {
+            return Ok(false);
+        }
+        let format = u32::from(CF_UNICODETEXT.0);
+        if IsClipboardFormatAvailable(format).is_err() {
+            return Ok(false);
+        }
+        let handle = GetClipboardData(format)
+            .map_err(|_| AppError::Internal("Clipboard read failed".into()))?;
+        let memory = HGLOBAL(handle.0);
+        let bytes = expected.len() * std::mem::size_of::<u16>();
+        let current_size = GlobalSize(memory);
+        if current_size == 0 {
+            return Err(AppError::Internal("Clipboard read failed".into()));
+        }
+        if current_size < bytes {
+            return Ok(false);
+        }
+        let ptr = GlobalLock(memory).cast::<u16>();
+        if ptr.is_null() {
+            return Err(AppError::Internal("Clipboard read failed".into()));
+        }
+        // Only inspect the expected length; never allocate or return arbitrary
+        // text from another process. The expected terminator enforces equality.
+        let matches = std::slice::from_raw_parts(ptr, expected.len()) == expected.as_slice();
+        let _ = GlobalUnlock(memory);
+        if !matches {
+            return Ok(false);
+        }
+        let current_sequence = GetClipboardSequenceNumber();
+        if current_sequence != sequence {
+            if current_sequence == 0 {
+                return Err(AppError::Internal("Clipboard sequence unavailable".into()));
+            }
+            return Ok(false);
+        }
+        EmptyClipboard().map_err(|_| AppError::Internal("Clipboard clear failed".into()))?;
+        Ok(true)
+    })
+    .map(|(cleared, _closed)| cleared)
+    // If EmptyClipboard succeeded, the data itself is gone even if closing
+    // required another attempt. The guard has already made those attempts.
+}
+
+/// Other desktop platforms lack the Windows atomic compare-and-empty API:
+/// compare before clearing as best effort, without claiming external atomicity.
+#[cfg(not(windows))]
+fn clear_platform_clipboard(secret: &ClipboardSecret) -> Result<bool, AppError> {
+    let mut clipboard = arboard::Clipboard::new()
+        .map_err(|_| AppError::Internal("Clipboard unavailable".into()))?;
+    match clipboard.get_text() {
+        Ok(current) => {
+            let current = Zeroizing::new(current);
+            if current.as_str() != secret.0.as_str() {
+                return Ok(false);
+            }
+            clipboard
+                .set_text(String::new())
+                .map_err(|_| AppError::Internal("Clipboard clear failed".into()))?;
+            Ok(true)
+        }
+        Err(arboard::Error::ContentNotAvailable) => Ok(false),
+        Err(_) => Err(AppError::Internal("Clipboard read failed".into())),
     }
+}
+
+/// Clear only a successful copy identified by the opaque receipt, never
+/// arbitrary caller-supplied clipboard text or a newer copy with equal text.
+#[tauri::command]
+pub async fn clear_clipboard_if_current(
+    state: State<'_, AppState>,
+    ticket: String,
+) -> Result<bool, AppError> {
+    let ticket = ticket
+        .parse::<u64>()
+        .map_err(|_| AppError::Validation("Invalid clipboard receipt".into()))?;
+    let shared = state.clipboard_secret.clone();
+    run_blocking(move || {
+        shared.lock().unwrap_or_else(|e| e.into_inner()).clear(
+            Some(ticket),
+            std::time::Instant::now(),
+            clear_platform_clipboard,
+        )
+    })
+    .await
+}
+
+/// Logout / policy cleanup retains the lease on error for the expiry worker.
+pub fn clear_clipboard_if_secret(state: &AppState) {
+    let mut tracker = state
+        .clipboard_secret
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let _ = tracker.clear(None, std::time::Instant::now(), clear_platform_clipboard);
+}
+
+/// Prevent pending writes after window close and attempt a final clear.
+pub fn close_clipboard(state: &AppState) {
+    let mut tracker = state
+        .clipboard_secret
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    tracker.close();
+    let _ = tracker.clear(None, std::time::Instant::now(), clear_platform_clipboard);
+}
+
+/// One process-owned timer, independent of tabs, copy audit latency and
+/// WebView unmount. The worker rechecks the deadline under the same mutex as
+/// writes and clears, so no old timer can erase a new lease.
+pub fn spawn_clipboard_expiry(state: AppState, app: AppHandle) {
+    tauri::async_runtime::spawn(async move {
+        loop {
+            tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+            let shared = state.clipboard_secret.clone();
+            let now = std::time::Instant::now();
+            let due = match shared.try_lock() {
+                Ok(tracker) => tracker.due(now),
+                Err(std::sync::TryLockError::Poisoned(error)) => error.into_inner().due(now),
+                Err(std::sync::TryLockError::WouldBlock) => false,
+            };
+            if !due {
+                continue;
+            }
+            let result = run_blocking(move || {
+                let mut tracker = shared.lock().unwrap_or_else(|e| e.into_inner());
+                let now = std::time::Instant::now();
+                if !tracker.due(now) {
+                    return Ok((false, false));
+                }
+                match tracker.clear(None, now, clear_platform_clipboard) {
+                    Ok(cleared) => Ok((cleared, false)),
+                    Err(_) => Ok((false, tracker.take_failure_notice())),
+                }
+            })
+            .await;
+            if let Ok((cleared, failed)) = result {
+                if cleared {
+                    let _ = app.emit("clipboard-expired", ());
+                }
+                if failed {
+                    let _ = app.emit("clipboard-expiry-failed", ());
+                }
+            }
+        }
+    });
 }
 
 /// Builds a diagnostics folder: app logs, audit logs, config without secrets.

@@ -30,7 +30,7 @@ const ALWAYS_REAL = new Set([
     'open_audit_folder',
     'collect_diagnostics',
     'write_clipboard_text',
-    'clear_clipboard_if_equals',
+    'clear_clipboard_if_current',
 ]);
 
 /** Whether test mode is active; synced from config. */
@@ -58,7 +58,14 @@ export function shouldUseMock(cmd: string, env: { tauri: boolean; dev: boolean; 
 export async function tauriInvoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
     const isTauri = system.isTauri();
     if (shouldUseMock(cmd, { tauri: isTauri, dev: import.meta.env.DEV, testMode: testModeActive })) {
-        return await mockInvoke<T>(cmd, args);
+        try {
+            return await mockInvoke<T>(cmd, args);
+        } finally {
+            if (isTauri && cmd === 'logout') {
+                const { invoke } = await import('@tauri-apps/api/core');
+                await invoke('logout');
+            }
+        }
     }
     if (isTauri) {
         const { invoke } = await import('@tauri-apps/api/core');

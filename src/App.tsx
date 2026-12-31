@@ -1,5 +1,5 @@
 import { useState, useEffect, lazy, Suspense } from 'react';
-import { Toaster } from 'sonner';
+import { Toaster, toast } from 'sonner';
 import { MotionConfig } from 'motion/react';
 import { ThemeProvider, useTheme } from './context/ThemeContext';
 import { ConfigProvider, useConfig } from './context/ConfigContext';
@@ -58,6 +58,35 @@ function AppContent() {
     const { session, checking } = useSession();
     const { t } = useTranslation();
     const [preAuthSettings, setPreAuthSettings] = useState(false);
+
+    useEffect(() => {
+        if (!system.isTauri()) return;
+        let active = true;
+        const subscriptions: (() => void)[] = [];
+        void import('@tauri-apps/api/event')
+            .then(({ listen }) => {
+                const subscribe = async (event: string, handler: () => void) => {
+                    const unlisten = await listen(event, () => {
+                        if (active) handler();
+                    });
+                    if (active) subscriptions.push(unlisten);
+                    else unlisten();
+                };
+                return Promise.all([
+                    subscribe('clipboard-expired', () =>
+                        toast.info(t('search.clipboardClearedToast'), { id: 'copy-cleared' }),
+                    ),
+                    subscribe('clipboard-expiry-failed', () =>
+                        toast.warning(t('search.clipboardClearFailed'), { id: 'copy-clear-failed' }),
+                    ),
+                ]);
+            })
+            .catch(() => {});
+        return () => {
+            active = false;
+            subscriptions.forEach((unsubscribe) => unsubscribe());
+        };
+    }, [t]);
 
     useEffect(() => {
         if (session) setPreAuthSettings(false);

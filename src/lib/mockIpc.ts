@@ -52,7 +52,15 @@ export function setMockEmbeddedProfile(value: EmbeddedProfileMeta | null): void 
 let mockSession: { actor: string; integrated: boolean } | null = null;
 
 /** In-memory clipboard replacement: the web version never touches the system clipboard. */
-let mockClipboard = '';
+let mockClipboardTicket: string | null = null;
+let mockClipboardCounter = 0n;
+let mockClipboardTimer: ReturnType<typeof setTimeout> | null = null;
+
+function clearMockClipboard() {
+    if (mockClipboardTimer !== null) clearTimeout(mockClipboardTimer);
+    mockClipboardTimer = null;
+    mockClipboardTicket = null;
+}
 
 /** Test mode comes from the real config (in desktop it is not stored in localStorage). */
 let mockTestMode = false;
@@ -77,7 +85,7 @@ const DEFAULT_CONFIG: AppConfig = {
 /** Reset demo session (test mode switch, logout). */
 export function mockResetSession(): void {
     mockSession = null;
-    mockClipboard = '';
+    clearMockClipboard();
 }
 
 function loadConfig(): AppConfig {
@@ -231,6 +239,7 @@ export async function mockInvoke<T>(cmd: string, args?: Record<string, unknown>)
         case 'session_status':
             return mockSession as T;
         case 'login': {
+            clearMockClipboard();
             const config = loadConfig();
             if (!config.ldapUrl && !config.testMode && !mockTestMode) {
                 fail('CONFIG_ERROR', 'Не указан адрес контроллера домена.');
@@ -257,12 +266,22 @@ export async function mockInvoke<T>(cmd: string, args?: Record<string, unknown>)
             if (mockSession) {
                 pushAudit({ action: 'logout', target: mockSession.actor, code: 'OK' });
             }
-            mockSession = null;
+            mockResetSession();
             return undefined as T;
         }
         case 'save_config': {
             const request = (args?.config ?? {}) as Partial<AppConfig>;
-            const config: AppConfig = { ...loadConfig(), ...request };
+            const previous = loadConfig();
+            const config: AppConfig = { ...previous, ...request };
+            if (
+                previous.ldapUrl !== config.ldapUrl ||
+                previous.baseDn !== config.baseDn ||
+                previous.useStartTls !== config.useStartTls ||
+                previous.allowInvalidTls !== config.allowInvalidTls ||
+                previous.testMode !== config.testMode
+            ) {
+                clearMockClipboard();
+            }
             saveConfig(config);
             pushAudit({ action: 'config_saved', target: config.ldapUrl || '-', code: 'OK' });
             return config as T;
@@ -348,13 +367,23 @@ export async function mockInvoke<T>(cmd: string, args?: Record<string, unknown>)
             }
         }
         case 'write_clipboard_text': {
-            mockClipboard = String(args?.text ?? '');
-            return undefined as T;
+            const text = String(args?.text ?? '');
+            if (!text || new TextEncoder().encode(text).length > 64 * 1024 || text.includes('\x00'))
+                fail('VALIDATION', 'Invalid clipboard value');
+            clearMockClipboard();
+            const ticket = (++mockClipboardCounter).toString();
+            mockClipboardTicket = ticket;
+            const clearSeconds = loadConfig().clipboardClearSeconds;
+            if (clearSeconds > 0) {
+                mockClipboardTimer = setTimeout(() => {
+                    if (mockClipboardTicket === ticket) clearMockClipboard();
+                }, clearSeconds * 1000);
+            }
+            return { ticket, clearSeconds } as T;
         }
-        case 'clear_clipboard_if_equals': {
-            const expected = String(args?.expected ?? '');
-            if (mockClipboard !== expected) return false as T;
-            mockClipboard = '';
+        case 'clear_clipboard_if_current': {
+            if (mockClipboardTicket !== String(args?.ticket ?? '')) return false as T;
+            clearMockClipboard();
             return true as T;
         }
         case 'note_password_copied': {
