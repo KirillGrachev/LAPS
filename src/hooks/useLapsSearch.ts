@@ -4,7 +4,7 @@
  *
  * Native clipboard leases expire independently of this component.
  */
-import { useCallback, useRef } from 'react';
+import { useCallback } from 'react';
 import { toast } from 'sonner';
 import type { LapsInfo } from '../types';
 import { tauriInvoke, toIpcError } from '../lib/ipc';
@@ -19,13 +19,17 @@ import { validateComputerQuery, validateLocalDateTime } from '../services/valida
 export function useLapsSearch() {
     const {
         isSearching,
-        setIsSearching,
         isRotating,
-        setIsRotating,
         rotationKind,
-        setRotationKind,
         result,
         setResult,
+        getCurrentResult,
+        beginOperation,
+        finishOperation,
+        isOperationCurrent,
+        isOperationActive,
+        invalidateRequests,
+        getRequestGeneration,
         error,
         setError,
         lastSearchQuery,
@@ -49,87 +53,118 @@ export function useLapsSearch() {
         [getMessage, requireReauth],
     );
 
-    /**
-     * Request generation counter: clear, new search, or rotation invalidates
-     * the previous request so a late response cannot resurface a stale
-     * password card.
-     */
-    const requestSeq = useRef(0);
+    const discardResult = useCallback(() => {
+        setResult(null);
+        if (config.clipboardClearSeconds > 0) {
+            void clearLastClipboard().catch(() => {
+                // Backend retries a failed clear of its own lease.
+            });
+        }
+    }, [config.clipboardClearSeconds, setResult]);
 
     const handleSearch = useCallback(
         async (rawQuery: string) => {
+            // The provider owns the lock synchronously, even across a tab remount.
+            if (isOperationActive()) return;
             const query = rawQuery.trim();
             setLastSearchQuery(query);
-
             const validation = validateComputerQuery(query);
             if (!validation.valid) {
+                invalidateRequests();
+                discardResult();
                 const msg = t(validation.errorKey ?? 'search.errors.pattern');
                 setError(msg);
                 toast.error(msg, { id: 'search-validation' });
                 return;
             }
 
-            setIsSearching(true);
+            const token = beginOperation('search');
+            if (token === null) return;
+            // An earlier computer's password and rotation target must not stay
+            // actionable while a different lookup is in flight.
+            discardResult();
             setError(null);
-            const seq = ++requestSeq.current;
             const epoch = getSessionEpoch();
+            const current = () => isOperationCurrent(token) && epoch === getSessionEpoch();
             try {
                 const info = await tauriInvoke<LapsInfo>('search_computer', { query });
-                if (seq !== requestSeq.current || epoch !== getSessionEpoch()) return;
+                if (!current()) return;
                 setResult(info);
             } catch (err) {
-                if (seq !== requestSeq.current || epoch !== getSessionEpoch()) return;
+                if (!current()) return;
                 setResult(null);
                 const friendly = handleFailure(err);
                 setError(friendly);
                 toast.error(friendly, { id: 'search-error', duration: 8000 });
                 console.error('search_computer failed:', toIpcError(err));
             } finally {
-                if (seq === requestSeq.current && epoch === getSessionEpoch()) setIsSearching(false);
+                finishOperation(token);
             }
         },
-        [handleFailure, getSessionEpoch, setError, setIsSearching, setLastSearchQuery, setResult, t],
+        [
+            beginOperation,
+            discardResult,
+            finishOperation,
+            getSessionEpoch,
+            handleFailure,
+            invalidateRequests,
+            isOperationActive,
+            isOperationCurrent,
+            setError,
+            setLastSearchQuery,
+            setResult,
+            t,
+        ],
     );
 
     /** Reset expiry ("change password now") or rotate to a specific date. */
     const handleRotate = useCallback(
         async (mode: 'now' | 'at', localDateTime?: string) => {
-            if (!result) return;
+            if (!result || result !== getCurrentResult() || isOperationActive()) return;
             if (mode === 'at' && !validateLocalDateTime(localDateTime ?? '').valid) {
                 toast.error(t('search.errors.invalidDate'), { id: 'rotation-validation' });
                 return;
             }
 
-            setIsRotating(true);
-            setRotationKind(mode);
+            const token = beginOperation(mode);
+            if (token === null) return;
             setError(null);
-            const seq = ++requestSeq.current;
             const epoch = getSessionEpoch();
+            const current = () => isOperationCurrent(token) && epoch === getSessionEpoch();
             try {
                 const updated = await tauriInvoke<LapsInfo>('rotate_password', {
                     dn: result.dn,
                     mode,
                     localDateTime: localDateTime ?? null,
                 });
-                if (seq !== requestSeq.current || epoch !== getSessionEpoch()) return;
+                if (!current()) return;
                 setResult(updated);
                 toast.success(mode === 'now' ? t('search.rotation.successNow') : t('search.rotation.successAt'), {
                     id: 'rotation-result',
                     duration: 6000,
                 });
             } catch (err) {
-                if (seq !== requestSeq.current || epoch !== getSessionEpoch()) return;
+                if (!current()) return;
                 const friendly = handleFailure(err);
                 setError(friendly);
                 toast.error(friendly, { id: 'rotation-error', duration: 8000 });
             } finally {
-                if (seq === requestSeq.current && epoch === getSessionEpoch()) {
-                    setIsRotating(false);
-                    setRotationKind(null);
-                }
+                finishOperation(token);
             }
         },
-        [handleFailure, result, getSessionEpoch, setError, setIsRotating, setRotationKind, setResult, t],
+        [
+            beginOperation,
+            finishOperation,
+            getCurrentResult,
+            getSessionEpoch,
+            handleFailure,
+            isOperationActive,
+            isOperationCurrent,
+            result,
+            setError,
+            setResult,
+            t,
+        ],
     );
 
     /**
@@ -137,17 +172,19 @@ export function useLapsSearch() {
      * when the clipboard is written, not after the audit response.
      */
     const copyPassword = useCallback(async (): Promise<boolean> => {
-        if (!result?.password) return false;
+        if (!result?.password || result !== getCurrentResult() || isOperationActive()) return false;
         const epoch = getSessionEpoch();
-        const seq = requestSeq.current;
+        const generation = getRequestGeneration();
+        const current = () =>
+            epoch === getSessionEpoch() && generation === getRequestGeneration() && result === getCurrentResult();
         let receipt;
         try {
             receipt = await writeClipboardText(result.password);
         } catch {
-            toast.error(t('errors.INTERNAL'), { id: 'copy-error' });
+            if (current()) toast.error(t('errors.INTERNAL'), { id: 'copy-error' });
             return false;
         }
-        if (epoch !== getSessionEpoch() || seq !== requestSeq.current) {
+        if (!current()) {
             void clearClipboardIfCurrent(receipt.ticket).catch(() => {});
             return false;
         }
@@ -159,35 +196,19 @@ export function useLapsSearch() {
         try {
             await tauriInvoke('note_password_copied', { computerName: result.computerName });
         } catch {
-            toast.warning(t('search.copyAuditError'), { id: 'copy-audit-error' });
+            if (current()) toast.warning(t('search.copyAuditError'), { id: 'copy-audit-error' });
         }
-        return true;
-    }, [getSessionEpoch, result, t]);
+        return current();
+    }, [getCurrentResult, getRequestGeneration, getSessionEpoch, isOperationActive, result, t]);
 
     const clearResult = useCallback(() => {
-        requestSeq.current += 1;
-        setIsSearching(false);
-        setIsRotating(false);
-        setRotationKind(null);
-        if (config.clipboardClearSeconds > 0) {
-            void clearLastClipboard().catch(() => {
-                // Backend retries a failed clear.
-            });
-        }
-        setResult(null);
+        invalidateRequests();
+        discardResult();
         setError(null);
         setLastSearchQuery('');
         toast.dismiss('search-validation');
         toast.dismiss('search-error');
-    }, [
-        config.clipboardClearSeconds,
-        setError,
-        setIsRotating,
-        setIsSearching,
-        setLastSearchQuery,
-        setResult,
-        setRotationKind,
-    ]);
+    }, [discardResult, invalidateRequests, setError, setLastSearchQuery]);
 
     return {
         isSearching,

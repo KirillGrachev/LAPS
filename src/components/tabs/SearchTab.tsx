@@ -39,11 +39,11 @@ export function SearchTab() {
                     </div>
                 )}
 
-                <PasswordResult result={result} copyPassword={copyPassword} />
+                <PasswordResult result={result} copyPassword={copyPassword} busy={isSearching || isRotating} />
 
                 <ExpirationForm
                     result={result}
-                    isRotating={isRotating}
+                    isRotating={isRotating || isSearching}
                     rotationKind={rotationKind}
                     onRotate={(mode, localDateTime) => void handleRotate(mode, localDateTime)}
                 />

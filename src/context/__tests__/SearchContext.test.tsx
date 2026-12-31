@@ -20,9 +20,7 @@ describe('SearchProvider session epoch', () => {
         const oldEpoch = result.current.getSessionEpoch;
         const previous = oldEpoch();
         act(() => {
-            result.current.setIsSearching(true);
-            result.current.setIsRotating(true);
-            result.current.setRotationKind('now');
+            expect(result.current.beginOperation('now')).not.toBeNull();
             result.current.setLastSearchQuery('synthetic-host');
         });
         session = null;
@@ -62,7 +60,7 @@ describe('SearchProvider session epoch', () => {
         };
         act(() => {
             result.current.setResult(fixture);
-            result.current.setIsSearching(true);
+            expect(result.current.beginOperation('search')).not.toBeNull();
         });
         connectionKey = 'policy-b';
         rerender();
