@@ -50,9 +50,8 @@ pub async fn save_config(
         // Never carry an authenticated password from one connection policy to
         // another. This revokes even a login which is still awaiting LDAP.
         if ConnectionIdentity::changed(&previous, &saved) {
-            if state.invalidate_session().is_some() {
-                super::system::clear_clipboard_if_secret(&state);
-            }
+            drop(state.invalidate_session());
+            super::system::clear_clipboard_if_secret(&state);
         } else if state.revoke_mismatched_session(&saved) {
             super::system::clear_clipboard_if_secret(&state);
         }

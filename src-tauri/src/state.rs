@@ -13,6 +13,7 @@ use zeroize::Zeroizing;
 
 use crate::error::AppError;
 use crate::services::audit::AuditLogger;
+use crate::services::clipboard::{ClipboardShutdown, ClipboardTracker};
 use crate::services::config::{AppConfig, ConnectionIdentity};
 use crate::window_state::NormalBounds;
 
@@ -34,6 +35,9 @@ pub struct Session {
     pub password: Option<Zeroizing<String>>,
 }
 
+/// A successful write: exact text, Windows sequence, lease ticket and owner HWND.
+pub(crate) type ClipboardSecret = (Zeroizing<String>, Option<u32>, u64, usize);
+
 /// Shared state available to commands via `State<'_, AppState>`.
 ///
 /// The app does not keep a pool of LDAP connections: each operation opens
@@ -52,11 +56,10 @@ pub struct AppState {
     pub(crate) connection_gate: Arc<tokio::sync::Mutex<()>>,
     /// Invalidates an outstanding login when settings or session change.
     pub(crate) generation: Arc<AtomicU64>,
-    /// Last password placed on the clipboard: needed to clear the clipboard
-    /// when the app closes if the timer did not make it in time.
-    /// `RwLock`, not `Mutex`: reading the secret (checking against the
-    /// clipboard on close) must not block writing a new secret.
-    pub clipboard_secret: Arc<RwLock<Option<Zeroizing<String>>>>,
+    /// One serialized lease for successful clipboard writes and expiry.
+    pub(crate) clipboard_secret: Arc<Mutex<ClipboardTracker<ClipboardSecret>>>,
+    /// UI close gate independent of the clipboard lock, including pending writes.
+    pub(crate) clipboard_shutdown: Arc<ClipboardShutdown>,
     /// Normal bounds of the last window: replaces the static `NORMAL_BOUNDS`
     /// in `window_state.rs`. Stored in `AppState`, functions extract it via
     /// `try_state::<AppState>()`. `RwLock`: reading bounds when saving the
@@ -81,7 +84,8 @@ impl AppState {
             session: Arc::new(Mutex::new(None)),
             connection_gate: Arc::new(tokio::sync::Mutex::new(())),
             generation: Arc::new(AtomicU64::new(0)),
-            clipboard_secret: Arc::new(RwLock::new(None)),
+            clipboard_secret: Arc::new(Mutex::new(ClipboardTracker::default())),
+            clipboard_shutdown: Arc::new(ClipboardShutdown::default()),
             last_normal_bounds: Arc::new(RwLock::new(None)),
         })
     }
@@ -635,7 +639,8 @@ mod connection_session_tests {
             }))),
             connection_gate: Arc::new(tokio::sync::Mutex::new(())),
             generation: Arc::new(AtomicU64::new(0)),
-            clipboard_secret: Arc::new(RwLock::new(None)),
+            clipboard_secret: Arc::new(Mutex::new(ClipboardTracker::default())),
+            clipboard_shutdown: Arc::new(ClipboardShutdown::default()),
             last_normal_bounds: Arc::new(RwLock::new(None)),
         };
         (state, config)

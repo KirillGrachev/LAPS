@@ -1,20 +1,30 @@
 import { tauriInvoke } from './ipc';
 
-/**
- * Clipboard is handled by the backend: Rust (`arboard`) in Tauri, an in-memory
- * mock in browser dev mode. Web Clipboard API is not used, so WebView2 never
- * shows the "site wants to view the clipboard" prompt.
- */
-export async function writeClipboardText(text: string): Promise<void> {
-    await tauriInvoke('write_clipboard_text', { text });
+export interface ClipboardReceipt {
+    ticket: string;
+    clearSeconds: number;
 }
 
-/**
- * Clears the clipboard only if it holds the expected value.
- *
- * In Tauri the comparison runs in Rust: clipboard contents never leave the backend.
- * In browser dev mode the mock compares the value in memory.
- */
-export async function clearClipboardIfEquals(expected: string): Promise<boolean> {
-    return await tauriInvoke<boolean>('clear_clipboard_if_equals', { expected });
+let lastTicket: string | null = null;
+let highestTicket = 0n;
+
+/** Backend owns the expiry; no plaintext is retained in a frontend timer. */
+export async function writeClipboardText(text: string): Promise<ClipboardReceipt> {
+    const receipt = await tauriInvoke<ClipboardReceipt>('write_clipboard_text', { text });
+    const ticket = BigInt(receipt.ticket);
+    if (ticket > highestTicket) {
+        highestTicket = ticket;
+        lastTicket = receipt.ticket;
+    }
+    return receipt;
+}
+
+export async function clearClipboardIfCurrent(ticket: string): Promise<boolean> {
+    const cleared = await tauriInvoke<boolean>('clear_clipboard_if_current', { ticket });
+    if (lastTicket === ticket) lastTicket = null;
+    return cleared;
+}
+
+export async function clearLastClipboard(): Promise<boolean> {
+    return lastTicket === null ? false : clearClipboardIfCurrent(lastTicket);
 }

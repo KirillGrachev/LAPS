@@ -2,14 +2,13 @@
  * Search tab logic: LAPS password lookup, expiry reset/renewal, and
  * copy with clipboard auto-clear.
  *
- * The clipboard auto-clear timers live in a ref and are cancelled on a new
- * copy, result clear, and unmount.
+ * Native clipboard leases expire independently of this component.
  */
-import { useCallback, useEffect, useRef } from 'react';
+import { useCallback, useRef } from 'react';
 import { toast } from 'sonner';
 import type { LapsInfo } from '../types';
 import { tauriInvoke, toIpcError } from '../lib/ipc';
-import { clearClipboardIfEquals, writeClipboardText } from '../lib/clipboard';
+import { clearClipboardIfCurrent, clearLastClipboard, writeClipboardText } from '../lib/clipboard';
 import { useTranslation } from '../i18n/index.tsx';
 import { useConfig } from '../context/ConfigContext';
 import { useSearchContext } from '../context/SearchContext';
@@ -50,20 +49,12 @@ export function useLapsSearch() {
         [getMessage, requireReauth],
     );
 
-    const clipboardTimers = useRef<number[]>([]);
     /**
      * Request generation counter: clear, new search, or rotation invalidates
      * the previous request so a late response cannot resurface a stale
      * password card.
      */
     const requestSeq = useRef(0);
-
-    const clearClipboardTimers = useCallback(() => {
-        clipboardTimers.current.forEach((id) => window.clearTimeout(id));
-        clipboardTimers.current = [];
-    }, []);
-
-    useEffect(() => clearClipboardTimers, [clearClipboardTimers]);
 
     const handleSearch = useCallback(
         async (rawQuery: string) => {
@@ -142,67 +133,46 @@ export function useLapsSearch() {
     );
 
     /**
-     * Copy password, schedule clipboard auto-clear, record audit event.
-     *
-     * The audit event is awaited before the success toast because silently
-     * dropping it leaves an incomplete journal. Clearing compares clipboard
-     * contents inside Rust, so the password value is never exposed.
+     * Copy password and record the audit event. The native expiry starts
+     * when the clipboard is written, not after the audit response.
      */
     const copyPassword = useCallback(async (): Promise<boolean> => {
         if (!result?.password) return false;
-        const password = result.password;
-
+        const epoch = getSessionEpoch();
+        const seq = requestSeq.current;
+        let receipt;
         try {
-            await writeClipboardText(password);
+            receipt = await writeClipboardText(result.password);
         } catch {
             toast.error(t('errors.INTERNAL'), { id: 'copy-error' });
             return false;
         }
+        if (epoch !== getSessionEpoch() || seq !== requestSeq.current) {
+            void clearClipboardIfCurrent(receipt.ticket).catch(() => {});
+            return false;
+        }
 
         toast.success(t('search.copiedToast'), { id: 'copy-success' });
-
+        if (receipt.clearSeconds > 0) {
+            toast.info(t('search.clipboardClearToast', { seconds: receipt.clearSeconds }), { id: 'copy-clear-info' });
+        }
         try {
             await tauriInvoke('note_password_copied', { computerName: result.computerName });
-        } catch (err) {
-            console.warn('audit copy event failed:', err);
+        } catch {
             toast.warning(t('search.copyAuditError'), { id: 'copy-audit-error' });
         }
-
-        clearClipboardTimers();
-        const seconds = config.clipboardClearSeconds;
-        if (seconds > 0) {
-            toast.info(t('search.clipboardClearToast', { seconds }), { id: 'copy-clear-info' });
-            const timer = window.setTimeout(async () => {
-                try {
-                    if (await clearClipboardIfEquals(password)) {
-                        toast.info(t('search.clipboardClearedToast'), { id: 'copy-cleared' });
-                    }
-                } catch {
-                    toast.warning(t('search.clipboardClearFailed'), {
-                        id: 'copy-clear-failed',
-                    });
-                }
-            }, seconds * 1000);
-            clipboardTimers.current.push(timer);
-        }
         return true;
-    }, [clearClipboardTimers, config.clipboardClearSeconds, result, t]);
+    }, [getSessionEpoch, result, t]);
 
     const clearResult = useCallback(() => {
         requestSeq.current += 1;
-        clearClipboardTimers();
         setIsSearching(false);
         setIsRotating(false);
         setRotationKind(null);
-        const password = result?.password;
-        if (password && config.clipboardClearSeconds > 0) {
-            void (async () => {
-                try {
-                    await clearClipboardIfEquals(password);
-                } catch {
-                    // Clipboard may be unavailable; best effort only.
-                }
-            })();
+        if (config.clipboardClearSeconds > 0) {
+            void clearLastClipboard().catch(() => {
+                // Backend retries a failed clear.
+            });
         }
         setResult(null);
         setError(null);
@@ -210,9 +180,7 @@ export function useLapsSearch() {
         toast.dismiss('search-validation');
         toast.dismiss('search-error');
     }, [
-        clearClipboardTimers,
         config.clipboardClearSeconds,
-        result?.password,
         setError,
         setIsRotating,
         setIsSearching,

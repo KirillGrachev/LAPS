@@ -4,6 +4,7 @@
 
 pub mod audit;
 pub mod auth;
+pub(crate) mod clipboard;
 pub mod config;
 pub mod crypto;
 pub mod laps;

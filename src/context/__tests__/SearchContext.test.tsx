@@ -7,7 +7,7 @@ import { SearchProvider, useSearchContext } from '../SearchContext';
 let session: SessionInfo | null;
 let connectionKey = 'policy-a';
 vi.mock('../SessionContext', () => ({ useSession: () => ({ session, checking: false, connectionKey }) }));
-vi.mock('../../lib/clipboard', () => ({ clearClipboardIfEquals: vi.fn().mockResolvedValue(false) }));
+vi.mock('../../lib/clipboard', () => ({ clearLastClipboard: vi.fn().mockResolvedValue(false) }));
 
 const wrapper = ({ children }: PropsWithChildren) => <SearchProvider>{children}</SearchProvider>;
 afterEach(cleanup);

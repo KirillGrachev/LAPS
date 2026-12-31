@@ -64,8 +64,8 @@ where
         }
         Err(error) => {
             let had_session = state.invalidate_session().is_some();
+            system::clear_clipboard_if_secret(state);
             if had_session {
-                system::clear_clipboard_if_secret(state);
                 Err(AppError::NotAuthenticated)
             } else {
                 Err(error)
@@ -329,7 +329,10 @@ mod tests {
             }))),
             connection_gate: Arc::new(tokio::sync::Mutex::new(())),
             generation: Arc::new(AtomicU64::new(0)),
-            clipboard_secret: Arc::new(RwLock::new(None)),
+            clipboard_secret: Arc::new(Mutex::new(
+                crate::services::clipboard::ClipboardTracker::default(),
+            )),
+            clipboard_shutdown: Arc::new(crate::services::clipboard::ClipboardShutdown::default()),
             last_normal_bounds: Arc::new(RwLock::new(None)),
         };
         let operation = AdSession {
