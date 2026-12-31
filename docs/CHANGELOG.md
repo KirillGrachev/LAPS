@@ -4,6 +4,18 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.6.5]
+
+### Security and reliability
+
+- Migrate legacy plaintext audit rows using bounded, all-or-nothing reads and writes. Keep the existing source if migration fails or exceeds limits; append a separator after an unterminated previous row rather than merging two records.
+- Replace the retained decrypted audit history with a compact ordering index containing source identities, row locators and keyed fingerprints. Wipe cold sort keys and re-read requested rows; reject stale or changed snapshots and retain bounded, incomplete-history reporting. This reduces retained plaintext, not all plaintext in process memory.
+
+### Performance
+
+- Across 60 synthetic benchmark runs (300 page hashes, 150 matching old/new pairs), the 300,000-row median sampled peak RSS dropped from 175.02 to 26.15 MiB for plaintext and from 175.41 to 27.05 MiB for sealed rows.
+- Median cold sealed history took 51.597 s before and 52.679 s after. Observed warm page times ranged from 0.009 to 0.036 ms before and from 2.76 to 62.41 ms after: the new cache trades latency for substantially lower retained data and memory. These synthetic timings do not establish a universal speedup or real-world performance guarantee.
+
 ## [2.6.4]
 
 ### Security and reliability
@@ -439,6 +451,7 @@ All notable changes to this project are documented here. The format follows
   local audit and a Russian/English interface. The AD layer used PowerShell
   scripts and the system LAPS module.
 
+[2.6.5]: https://github.com/KirillGrachev/LAPS/compare/v2.6.4...v2.6.5
 [2.6.4]: https://github.com/KirillGrachev/LAPS/compare/v2.6.3...v2.6.4
 [2.6.3]: https://github.com/KirillGrachev/LAPS/compare/v2.6.2...v2.6.3
 [2.6.2]: https://github.com/KirillGrachev/LAPS/compare/v2.6.1...v2.6.2
