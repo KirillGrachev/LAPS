@@ -28,6 +28,7 @@
 //! Important: the password value **never** enters the log - only the fact
 //! of the operation, the target computer, the subject and the result.
 
+mod archive;
 mod model;
 mod reader;
 pub use model::{AuditAction, AuditEvent, AuditPage};
@@ -234,9 +235,26 @@ pub(super) fn archive_name(name: &str) -> bool {
         return false;
     }
     let valid_suffix = |suffix: &str| {
-        suffix.is_empty()
-            || suffix.strip_prefix('-').is_some_and(|pid| {
-                !pid.is_empty() && pid.len() <= 10 && pid.bytes().all(|b| b.is_ascii_digit())
+        if suffix.is_empty() {
+            return true;
+        }
+        let Some(pid_and_sequence) = suffix.strip_prefix('-') else {
+            return false;
+        };
+        let (pid, sequence) = pid_and_sequence
+            .split_once('-')
+            .map_or((pid_and_sequence, None), |(pid, sequence)| {
+                (pid, Some(sequence))
+            });
+        !pid.is_empty()
+            && pid.len() <= 10
+            && pid.bytes().all(|b| b.is_ascii_digit())
+            && sequence.is_none_or(|value| {
+                value.len() == 2
+                    && value.bytes().all(|b| b.is_ascii_digit())
+                    && value.parse::<u32>().is_ok_and(|number| {
+                        (2..archive::MAX_ARCHIVE_NAME_ATTEMPTS).contains(&number)
+                    })
             })
     };
     if let Some(suffix) = value.strip_prefix("unknown") {
@@ -624,39 +642,19 @@ impl AuditLogger {
         Ok(changed)
     }
 
-    /// Packs the current `audit.log` into a gzip archive with a timestamp
-    /// and removes the source file; then applies the archive retention
-    /// policy. Unlikely name clash (two rotations in one second): refined.
+    /// Publish a complete, synced gzip archive without replacing another file.
+    /// Keep the source until publication and source revalidation succeed.
     fn archive_current(&self, reason: &str) -> Result<(), AppError> {
         let path = self.log_path();
         let stamp = crate::services::laps::time::archive_stamp_local();
-        let archive = self
-            .dir
-            .join(format!("{ARCHIVE_PREFIX}{stamp}{ARCHIVE_SUFFIX}"));
-        let archive = if archive.exists() {
-            self.dir.join(format!(
-                "{ARCHIVE_PREFIX}{stamp}-{}{ARCHIVE_SUFFIX}",
-                std::process::id()
-            ))
-        } else {
-            archive
-        };
-
-        let source = File::open(&path).map_err(|e| {
-            AppError::Audit(format!("не удалось открыть журнал для архивации: {e}"))
-        })?;
-        let out = File::create(&archive)
-            .map_err(|e| AppError::Audit(format!("не удалось создать архив журнала: {e}")))?;
-        let mut encoder = GzEncoder::new(out, Compression::default());
-        std::io::copy(&mut BufReader::new(source), &mut encoder)
-            .map_err(|e| AppError::Audit(format!("не удалось упаковать журнал: {e}")))?;
-        encoder
-            .finish()
-            .map_err(|e| AppError::Audit(format!("не удалось завершить архив журнала: {e}")))?;
-        fs::remove_file(&path)
-            .map_err(|e| AppError::Audit(format!("не удалось удалить упакованный журнал: {e}")))?;
-
-        tracing::info!(archive = %archive.display(), reason, "журнал аудита архивирован");
+        archive::write_current(
+            &self.dir,
+            &path,
+            &stamp,
+            std::process::id(),
+            archive::encode,
+        )?;
+        tracing::info!(reason, "Audit archive published");
         self.prune_archives();
         Ok(())
     }
