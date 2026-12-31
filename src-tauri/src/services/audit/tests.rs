@@ -654,6 +654,9 @@ fn archive_names_keep_current_and_legacy_timestamp_formats() {
     for name in [
         "audit-2026-12-31-123456.log.gz",
         "audit-2026-12-31-123456-123.log.gz",
+        "audit-2026-12-31-123456-123-02.log.gz",
+        "audit-20261231-123456-123-31.log.gz",
+        "audit-unknown-123-02.log.gz",
         "audit-20261231-123456.log.gz",
         "audit-20261231-123456-123.log.gz",
         "audit-20240229-000000.log.gz",
@@ -665,6 +668,10 @@ fn archive_names_keep_current_and_legacy_timestamp_formats() {
     for name in [
         "audit-notes.log.gz",
         "audit-2026-12-31-123456-.log.gz",
+        "audit-2026-12-31-123456-123-01.log.gz",
+        "audit-2026-12-31-123456-123-32.log.gz",
+        "audit-2026-12-31-123456-123-2.log.gz",
+        "audit-2026-12-31-123456-123-02-03.log.gz",
         "audit-2026-12-31-123456-abc.log.gz",
         "audit-2026-12-31-123456-12345678901.log.gz",
         "audit-2026-12-31-12345.log.gz",
@@ -887,4 +894,205 @@ fn inventory_synthetic_work_benchmark() {
     assert!(!complete.incomplete);
     assert_eq!(complete.paths, old_complete);
     eprintln!("synthetic inventory paths old={COUNT} new={} old_us={} new_us={} (overflow deliberately incomplete, no filesystem)", classified.get(), old_elapsed.as_micros(), bounded_elapsed.as_micros());
+}
+
+#[test]
+fn archive_publication_primitive_never_clobbers_a_concurrent_winner() {
+    use std::sync::Barrier;
+    let dir = temp_dir("atomic-publish-race");
+    let target = dir.join("completed.gz");
+    let gate = Arc::new(Barrier::new(2));
+    let mut tasks = Vec::new();
+    for i in 0..2 {
+        let source = dir.join(format!("temp-{i}"));
+        let bytes = format!("synthetic contender {i}").into_bytes();
+        fs::write(&source, &bytes).unwrap();
+        let target = target.clone();
+        let gate = gate.clone();
+        tasks.push(std::thread::spawn(move || {
+            gate.wait();
+            (
+                source.clone(),
+                bytes,
+                archive::publish_noclobber(&source, &target),
+            )
+        }));
+    }
+    let outcomes: Vec<_> = tasks.into_iter().map(|task| task.join().unwrap()).collect();
+    assert_eq!(
+        outcomes
+            .iter()
+            .filter(|(_, _, result)| result.is_ok())
+            .count(),
+        1
+    );
+    let (_, winning_bytes, _) = outcomes
+        .iter()
+        .find(|(_, _, result)| result.is_ok())
+        .unwrap();
+    assert_eq!(fs::read(&target).unwrap(), *winning_bytes);
+    let (losing_source, losing_bytes, error) = outcomes
+        .iter()
+        .find(|(_, _, result)| result.is_err())
+        .unwrap();
+    assert_eq!(
+        error.as_ref().unwrap_err().kind(),
+        std::io::ErrorKind::AlreadyExists
+    );
+    assert_eq!(fs::read(losing_source).unwrap(), *losing_bytes);
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn archive_same_second_and_pid_collisions_keep_all_completed_files() {
+    let dir = temp_dir("atomic-collisions");
+    let logger = AuditLogger::new(dir.clone());
+    let stamp = "2026-12-31-120000";
+    let pid = 123;
+    let stale_temp = dir.join(".audit-archive-123-00.tmp");
+    fs::write(&stale_temp, b"pre-existing staging file").unwrap();
+    let mut original_archives = Vec::new();
+    for i in 0..4 {
+        let mut event = AuditLogger::event(
+            "synthetic actor".into(),
+            AuditAction::Search,
+            format!("test-host-{i}"),
+            "OK",
+        );
+        event.ts = format!("2026-12-31T12:00:00.{i:03}+00:00");
+        logger.append(event);
+        archive::write_current(&dir, &logger.log_path(), stamp, pid, archive::encode).unwrap();
+        assert!(!logger.log_path().exists());
+        let path = archive::candidate_path(&dir, stamp, pid, i);
+        assert!(path.exists());
+        assert!(path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(archive_name));
+        original_archives.push((path.clone(), fs::read(path).unwrap()));
+        for (path, bytes) in &original_archives {
+            assert_eq!(fs::read(path).unwrap(), *bytes);
+        }
+    }
+    assert_eq!(fs::read(&stale_temp).unwrap(), b"pre-existing staging file");
+    assert!(!dir.join(".audit-archive-123-01.tmp").exists());
+    let inventory = logger.archives();
+    assert!(!inventory.incomplete);
+    assert_eq!(inventory.paths.len(), 4);
+    let mut expected: Vec<_> = original_archives
+        .into_iter()
+        .map(|(path, _)| path)
+        .collect();
+    expected.sort_by(|a, b| b.file_name().cmp(&a.file_name()));
+    assert_eq!(inventory.paths, expected);
+    // The historical filename ordering stays identical; event timestamps
+    // still provide newest-first delivery across all same-second archives.
+    let page = logger.list(10, 0).unwrap();
+    assert_eq!(page.total, 4);
+    assert!(!page.incomplete);
+    assert_eq!(
+        page.entries
+            .iter()
+            .map(|event| event.target.as_str())
+            .collect::<Vec<_>>(),
+        ["test-host-3", "test-host-2", "test-host-1", "test-host-0"]
+    );
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn archive_partial_gzip_failure_preserves_live_and_existing_archive() {
+    let dir = temp_dir("atomic-partial-gzip");
+    let logger = AuditLogger::new(dir.clone());
+    let live = logger.log_path();
+    let stamp = "2026-12-31-120000";
+    let existing = archive::candidate_path(&dir, stamp, 123, 0);
+    fs::write(&live, b"synthetic live record").unwrap();
+    fs::write(&existing, b"existing archive bytes").unwrap();
+    let result = archive::write_current(&dir, &live, stamp, 123, |_, mut output| {
+        // A partial gzip header was physically written before the injected
+        // write failure; neither a partial final file nor the raw error leaks.
+        output.write_all(b"\x1f\x8b\x08")?;
+        Err(std::io::Error::other("synthetic-private-path"))
+    });
+    let error = result.unwrap_err().to_string();
+    assert!(error.contains("ARCHIVE_ENCODE_FAILED"));
+    assert!(!error.contains("synthetic-private-path"));
+    assert_eq!(fs::read(&live).unwrap(), b"synthetic live record");
+    assert_eq!(fs::read(&existing).unwrap(), b"existing archive bytes");
+    assert!(!archive::candidate_path(&dir, stamp, 123, 1).exists());
+    assert!(!dir.join(".audit-archive-123-00.tmp").exists());
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn archive_target_collision_limit_preserves_every_existing_file() {
+    let dir = temp_dir("atomic-target-limit");
+    let live = dir.join(LOG_FILE);
+    let stamp = "2026-12-31-120000";
+    let pid = 123;
+    fs::write(&live, b"synthetic live record").unwrap();
+    for attempt in 0..archive::MAX_ARCHIVE_NAME_ATTEMPTS {
+        fs::write(
+            archive::candidate_path(&dir, stamp, pid, attempt),
+            attempt.to_le_bytes(),
+        )
+        .unwrap();
+    }
+    let result = archive::write_current(&dir, &live, stamp, pid, archive::encode);
+    assert!(result
+        .unwrap_err()
+        .to_string()
+        .contains("ARCHIVE_TARGET_COLLISION_LIMIT"));
+    assert_eq!(fs::read(&live).unwrap(), b"synthetic live record");
+    for attempt in 0..archive::MAX_ARCHIVE_NAME_ATTEMPTS {
+        assert_eq!(
+            fs::read(archive::candidate_path(&dir, stamp, pid, attempt)).unwrap(),
+            attempt.to_le_bytes()
+        );
+    }
+    assert!(!dir.join(".audit-archive-123-00.tmp").exists());
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn archive_incomplete_copy_does_not_publish_or_remove_source() {
+    let dir = temp_dir("atomic-incomplete-copy");
+    let live = dir.join(LOG_FILE);
+    let stamp = "2026-12-31-120000";
+    fs::write(&live, b"synthetic live record").unwrap();
+    let result = archive::write_current(&dir, &live, stamp, 123, |source, output| {
+        let (output, copied) = archive::encode(source, output)?;
+        Ok((output, copied - 1))
+    });
+    assert!(result
+        .unwrap_err()
+        .to_string()
+        .contains("ARCHIVE_SOURCE_CHANGED"));
+    assert_eq!(fs::read(&live).unwrap(), b"synthetic live record");
+    assert!(!archive::candidate_path(&dir, stamp, 123, 0).exists());
+    assert!(!dir.join(".audit-archive-123-00.tmp").exists());
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[cfg(windows)]
+#[test]
+fn archive_live_handle_pins_source_until_completed_publication() {
+    let dir = temp_dir("atomic-source-handle");
+    let live = dir.join(LOG_FILE);
+    let stamp = "2026-12-31-120000";
+    fs::write(&live, b"synthetic live record").unwrap();
+    archive::write_current(&dir, &live, stamp, 123, |source, output| {
+        assert!(OpenOptions::new().append(true).open(&live).is_err());
+        assert!(fs::remove_file(&live).is_err());
+        archive::encode(source, output)
+    })
+    .unwrap();
+    assert!(!live.exists());
+    let mut decoded = Vec::new();
+    GzDecoder::new(File::open(archive::candidate_path(&dir, stamp, 123, 0)).unwrap())
+        .read_to_end(&mut decoded)
+        .unwrap();
+    assert_eq!(decoded, b"synthetic live record");
+    let _ = fs::remove_dir_all(&dir);
 }
