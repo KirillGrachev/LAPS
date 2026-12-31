@@ -81,13 +81,13 @@ impl Drop for TempArchive {
 }
 
 #[derive(PartialEq, Eq)]
-struct SourceSnapshot {
-    length: u64,
+pub(super) struct SourceSnapshot {
+    pub(super) length: u64,
     modified: SystemTime,
     identity: (u64, u64),
 }
 
-fn open_source(path: &Path, delete_access: bool) -> io::Result<File> {
+pub(super) fn open_source(path: &Path, delete_access: bool) -> io::Result<File> {
     let mut options = OpenOptions::new();
     options.read(true);
     #[cfg(windows)]
@@ -116,7 +116,7 @@ fn open_source(path: &Path, delete_access: bool) -> io::Result<File> {
     options.open(path)
 }
 
-fn snapshot(file: &File) -> io::Result<SourceSnapshot> {
+pub(super) fn snapshot(file: &File) -> io::Result<SourceSnapshot> {
     let metadata = file.metadata()?;
     if !metadata.is_file() {
         return Err(io::Error::new(

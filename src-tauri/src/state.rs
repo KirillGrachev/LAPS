@@ -76,8 +76,7 @@ impl AppState {
         let config_dir = resolve_config_dir(app)?;
         let logs_dir = prepare_logs_dir(&config_dir)?;
         let audit = AuditLogger::new(logs_dir);
-        audit.migrate_legacy_plaintext();
-        audit.archive_previous_run();
+        audit.prepare_previous_run();
         Ok(Self {
             audit,
             config_dir,

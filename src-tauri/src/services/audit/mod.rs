@@ -29,18 +29,17 @@
 //! of the operation, the target computer, the subject and the result.
 
 mod archive;
+mod migration;
 mod model;
 mod reader;
 pub use model::{AuditAction, AuditEvent, AuditPage};
 
 use std::fs::{self, File, OpenOptions};
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use flate2::read::GzDecoder;
-use flate2::write::GzEncoder;
-use flate2::Compression;
 
 use tracing::warn;
 use zeroize::Zeroizing;
@@ -190,6 +189,19 @@ fn parse_line(line: &str) -> Option<AuditEvent> {
         code,
         details,
     })
+}
+
+/// Preserve an unterminated previous row before appending a new event.
+/// The caller holds the logger lock and uses the same append-mode file.
+fn append_needs_separator(file: &mut (impl Read + Seek), length: u64) -> Result<bool, AppError> {
+    if length == 0 {
+        return Ok(false);
+    }
+    let mut last = [0u8; 1];
+    file.seek(SeekFrom::End(-1))
+        .and_then(|_| file.read_exact(&mut last))
+        .map_err(|_| AppError::Audit("AUDIT_APPEND_BOUNDARY_CHECK_FAILED".into()))?;
+    Ok(last[0] != b'\n')
 }
 
 #[derive(Clone)]
@@ -420,15 +432,18 @@ impl AuditLogger {
         let path = self.log_path();
         self.rotate_if_needed(&path)?;
 
-        let fresh = !path.exists();
         let mut file = OpenOptions::new()
             .create(true)
+            .read(true)
             .append(true)
             .open(&path)
-            .map_err(|e| AppError::Audit(format!("не удалось открыть {LOG_FILE}: {e}")))?;
-        // The file may exist but be empty (created by another process or left
-        // after a crash) - we write the header in this case too.
-        let needs_header = fresh || file.metadata().map(|m| m.len() == 0).unwrap_or(false);
+            .map_err(|_| AppError::Audit("AUDIT_APPEND_OPEN_FAILED".into()))?;
+        let length = file
+            .metadata()
+            .map_err(|_| AppError::Audit("AUDIT_APPEND_METADATA_FAILED".into()))?
+            .len();
+        let needs_header = length == 0;
+        let needs_separator = append_needs_separator(&mut file, length)?;
         let line = Zeroizing::new(format_line(event));
         let sealed = secure::seal_text(&line)?;
         // Header + encrypted line + newline are built into one buffer
@@ -437,10 +452,12 @@ impl AuditLogger {
         let mut buf = Vec::with_capacity(if needs_header {
             FILE_HEADER.len() + 1 + sealed.len() + 1
         } else {
-            sealed.len() + 1
+            sealed.len() + 1 + usize::from(needs_separator)
         });
         if needs_header {
             buf.extend_from_slice(FILE_HEADER.as_bytes());
+            buf.push(b'\n');
+        } else if needs_separator {
             buf.push(b'\n');
         }
         buf.extend_from_slice(sealed.as_bytes());
@@ -493,153 +510,34 @@ impl AuditLogger {
         self.invalidate_cache();
     }
 
-    /// Encrypts leftover plaintext log entries (the live `audit.log` and
-    /// the retained gzip archives of past runs) with DPAPI (`KMENC1:`). Called at
-    /// app startup BEFORE `archive_previous_run`, so the previous run's
-    /// log does not go into the archive unencrypted. Idempotent: encrypted
-    /// and service lines are untouched, and if there are no plaintext lines
-    /// the file is not rewritten. A failure on one medium does not abort
-    /// the migration of the others. Unselected archives are not rewritten.
-    pub fn migrate_legacy_plaintext(&self) {
+    /// Migrate retained legacy audit media before rotating the live file.
+    /// A failed live migration must not immediately archive/remove its source.
+    pub fn prepare_previous_run(&self) {
+        if self.migrate_legacy_plaintext() {
+            self.archive_previous_run();
+        }
+    }
+
+    /// Migrate retained archives independently; return whether the live source
+    /// was successfully checked/migrated. Unselected media remain untouched.
+    pub fn migrate_legacy_plaintext(&self) -> bool {
         let _guard = self.lock();
         let inventory = self.archives();
         if inventory.incomplete || inventory.paths.len() > MAX_ARCHIVES {
             warn!("Audit migration limited to discovered retained archives");
         }
-        // Migration only visits the same retained history exposed by list.
-        // Unselected files remain untouched; retention will remove stale ones
-        // only after a fully enumerated inventory.
-        for path in inventory.paths.into_iter().take(MAX_ARCHIVES) {
-            if let Err(e) = self.migrate_file(&path) {
-                warn!(error = %e, path = %path.display(), "миграция архива журнала не удалась");
+        for (index, path) in inventory.paths.into_iter().take(MAX_ARCHIVES).enumerate() {
+            if let Err(e) = migration::migrate_file(&path, secure::seal_text) {
+                warn!(source = index + 1, error = %e, "Audit archive migration incomplete");
             }
         }
-        let live = self.log_path();
-        if let Err(e) = self.migrate_file(&live) {
-            warn!(error = %e, path = %live.display(), "миграция audit.log не удалась");
-        }
-    }
-
-    /// Streams a medium (live file or gzip archive), encrypts all plaintext
-    /// lines (non-empty, not comments, without the `KMENC1:` prefix) and
-    /// atomically replaces the file via a temp file + rename in the same
-    /// directory. Every written line ends with `\n`: a file without a final
-    /// newline will get one. If no plaintext lines are found, the file is
-    /// left untouched. On any failure (including a seal failure) the temp
-    /// file is removed and the original is left untouched.
-    fn migrate_file(&self, path: &Path) -> Result<(), AppError> {
-        if !path.exists() {
-            return Ok(());
-        }
-        let is_archive = path
-            .file_name()
-            .and_then(|name| name.to_str())
-            .map(|name| name.ends_with(ARCHIVE_SUFFIX))
-            .unwrap_or(false);
-
-        let reader: Box<dyn BufRead> = if is_archive {
-            let file = File::open(path)
-                .map_err(|e| AppError::Audit(format!("не удалось открыть архив: {e}")))?;
-            Box::new(BufReader::new(GzDecoder::new(file)))
-        } else {
-            let file = File::open(path)
-                .map_err(|e| AppError::Audit(format!("не удалось прочитать журнал: {e}")))?;
-            Box::new(BufReader::new(file))
-        };
-
-        let file_name = path
-            .file_name()
-            .and_then(|name| name.to_str())
-            .unwrap_or(LOG_FILE);
-        let temp = path.with_file_name(format!("{file_name}.migrate-{}.tmp", std::process::id()));
-
-        let changed = match (|| -> Result<bool, AppError> {
-            if is_archive {
-                let file = File::create(&temp).map_err(|e| {
-                    AppError::Audit(format!("не удалось создать временный файл: {e}"))
-                })?;
-                let mut encoder = GzEncoder::new(file, Compression::default());
-                let changed = Self::write_migrated_lines(reader, &mut encoder)?;
-                encoder.finish().map_err(|e| {
-                    AppError::Audit(format!("не удалось завершить запись архива: {e}"))
-                })?;
-                Ok(changed)
-            } else {
-                let mut file = File::create(&temp).map_err(|e| {
-                    AppError::Audit(format!("не удалось создать временный файл: {e}"))
-                })?;
-                let changed = Self::write_migrated_lines(reader, &mut file)?;
-                file.sync_all().map_err(|e| {
-                    AppError::Audit(format!("не удалось сбросить временный файл: {e}"))
-                })?;
-                Ok(changed)
-            }
-        })() {
-            Ok(changed) => changed,
+        match migration::migrate_file(&self.log_path(), secure::seal_text) {
+            Ok(()) => true,
             Err(e) => {
-                let _ = fs::remove_file(&temp);
-                return Err(e);
+                warn!(error = %e, "Audit live migration incomplete; startup archive deferred");
+                false
             }
-        };
-        if !changed {
-            let _ = fs::remove_file(&temp);
-            return Ok(());
         }
-
-        if let Err(e) = fs::rename(&temp, path) {
-            let _ = fs::remove_file(&temp);
-            return Err(AppError::Audit(format!("не удалось подменить журнал: {e}")));
-        }
-        tracing::info!(path = %path.display(), "plaintext-строки журнала зашифрованы");
-        Ok(())
-    }
-
-    /// Streams the medium's lines and writes them to `writer` one by one,
-    /// encrypting plaintext lines; returns whether at least one line changed.
-    fn write_migrated_lines<W: Write>(
-        reader: Box<dyn BufRead>,
-        writer: &mut W,
-    ) -> Result<bool, AppError> {
-        Self::write_migrated_lines_with(reader, writer, secure::seal_text)
-    }
-
-    /// Same as `write_migrated_lines`, but the encryptor is injected so a
-    /// failing seal can be exercised in tests. If sealing fails, no plaintext
-    /// is written: the whole migration aborts and the caller drops the temp file.
-    fn write_migrated_lines_with<F, W>(
-        reader: Box<dyn BufRead>,
-        writer: &mut W,
-        seal: F,
-    ) -> Result<bool, AppError>
-    where
-        F: Fn(&str) -> Result<String, AppError>,
-        W: Write,
-    {
-        let mut changed = false;
-        for line in reader.lines() {
-            let line =
-                line.map_err(|e| AppError::Audit(format!("не удалось прочитать журнал: {e}")))?;
-            let trimmed = line.trim_end();
-            let payload: String = if trimmed.is_empty()
-                || trimmed.starts_with('#')
-                || trimmed.starts_with(secure::ENCRYPTED_PREFIX)
-            {
-                line
-            } else {
-                let sealed = seal(trimmed).map_err(|e| {
-                    AppError::Audit(format!("не удалось зашифровать строку журнала: {e}"))
-                })?;
-                changed |= sealed != trimmed;
-                sealed
-            };
-            writer
-                .write_all(payload.as_bytes())
-                .map_err(|e| AppError::Audit(format!("не удалось записать временный файл: {e}")))?;
-            writer
-                .write_all(b"\n")
-                .map_err(|e| AppError::Audit(format!("не удалось записать временный файл: {e}")))?;
-        }
-        Ok(changed)
     }
 
     /// Publish a complete, synced gzip archive without replacing another file.
