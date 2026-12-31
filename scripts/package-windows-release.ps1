@@ -66,11 +66,12 @@ try {
     $portable = Join-Path $output "KMAruda.LAPS_${version}_windows-x64_portable.zip"
     Compress-Archive -LiteralPath $pristine -DestinationPath $portable
     $symbols = Join-Path $buildRelease 'kmaruda_laps.pdb'
-    if (Test-Path -LiteralPath $symbols) {
-        $symbolFile = Join-Path $scratch 'KMAruda LAPS.pdb'
-        Copy-Item -LiteralPath $symbols -Destination $symbolFile
-        Compress-Archive -LiteralPath $symbolFile -DestinationPath (Join-Path $output "KMAruda.LAPS_${version}_windows-x64_symbols.zip")
+    if (-not (Test-Path -LiteralPath $symbols -PathType Leaf) -or (Get-Item -LiteralPath $symbols).Length -le 0) {
+        throw 'Missing or empty Windows symbol file; the release requires the symbol archive.'
     }
+    $symbolFile = Join-Path $scratch 'KMAruda LAPS.pdb'
+    Copy-Item -LiteralPath $symbols -Destination $symbolFile
+    Compress-Archive -LiteralPath $symbolFile -DestinationPath (Join-Path $output "KMAruda.LAPS_${version}_windows-x64_symbols.zip")
     # Verify the zip contains exactly the pristine executable.
     $zip = [IO.Compression.ZipFile]::OpenRead($portable)
     try {

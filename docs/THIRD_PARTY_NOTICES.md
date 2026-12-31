@@ -45,3 +45,16 @@ interface.
 The installer is produced by NSIS through Tauri. NSIS is distributed under the
 zlib/libpng license; its license text is included by the NSIS distribution used
 at build time.
+## Vendored Tauri plugin backports
+
+The checked-in `tauri-plugin-single-instance` 2.5.5 and `tauri-plugin-opener`
+2.7.3 retain their Apache-2.0 and MIT license texts. Their temporary zbus
+6.11.1 D-Bus backports and source provenance are documented separately:
+
+- [single-instance BACKPORT.md](../src-tauri/vendor/tauri-plugin-single-instance/BACKPORT.md)
+- [opener BACKPORT.md](../src-tauri/vendor/tauri-plugin-opener/BACKPORT.md)
+
+OSV scans the original vendored component identities through their
+`upstream.cdx.json` files in addition to the current dependency lockfiles.
+The release's npm CycloneDX SBOM describes npm components, not the complete
+native executable; Rust versions are pinned by Cargo.lock.

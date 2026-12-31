@@ -4,6 +4,18 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.6.3]
+
+### Security and reliability
+
+- Preserve exact LDAP password bytes and reject incomplete explicit credentials instead of silently using anonymous access; intentional anonymous diagnostics and SSPI are unchanged.
+- Move clipboard secret expiry to the native backend, independent of tab navigation and audit latency. Compare the owner, lease marker, sequence and text before clearing; preserve Windows privacy formats and retry failed operations while the app runs. System clipboard failures or forced process exit cannot guarantee erasure.
+- Migrate the Linux D-Bus single-instance backend and Linux/BSD opener backend to zbus 6.11.1 through pinned, documented Tauri source backports with original licenses; retain native Windows/macOS implementations. Remove obsolete advisory suppressions and scan both original vendored component identities. Correct the opener portal request and validate the opened file descriptor.
+
+### Packaging
+
+- Require all 41 release files, including the PDB symbol archive, alongside the 35 localized MSI files, unified English-UI MSI, multilingual NSIS, portable ZIP, npm CycloneDX SBOM and checksums.
+
 ## [2.6.2]
 
 ### Security and reliability

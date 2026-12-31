@@ -16,7 +16,7 @@ function fixture() {
     return { files, checksums, metadata, uploaded };
 }
 function run(f) { assertStage(version, f.files, f.checksums, f.metadata, f.uploaded); }
-test('exact 35 locales, unified, NSIS, pristine portable, SBOM, optional symbol and remote assets pass', () => {
+test('exact 35 locales, unified, NSIS, pristine portable, SBOM, required symbols and remote assets pass', () => {
     assert.equal(Object.keys(msiLanguages).length, 35);
     assert.equal(nsisLanguages.length, 35);
     run(fixture());
@@ -24,7 +24,7 @@ test('exact 35 locales, unified, NSIS, pristine portable, SBOM, optional symbol 
     f.files = f.files.filter((x) => x.name !== n.symbols);
     f.uploaded = f.uploaded.filter((x) => x.name !== n.symbols);
     f.checksums = f.checksums.split('\n').filter((x) => !x.endsWith(n.symbols)).join('\n');
-    run(f);
+    assert.throws(() => run(f), /release assets/);
 });
 test('exact stage detects renamed/duplicate/missing files and checksums', () => {
     for (const mutate of [
