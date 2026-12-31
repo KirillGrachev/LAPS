@@ -179,6 +179,10 @@ impl tracing_subscriber::fmt::time::FormatTime for LocalTimer {
 /// noise); the module source target is written only in debug builds.
 static LOG_GUARD: OnceLock<WorkerGuard> = OnceLock::new();
 
+fn ldap_log_target_allowed(target: &str) -> bool {
+    target != "ldap3" && !target.starts_with("ldap3::")
+}
+
 fn init_tracing() {
     // In release the file log must not accumulate account names, DNs and URLs:
     // detailed operation history is kept by the audit (it is encrypted).
@@ -206,6 +210,12 @@ fn init_tracing() {
 
     tracing_subscriber::registry()
         .with(filter)
+        // ldap3 can log full result tags when a receiver has been dropped.
+        // Exclude its target even when RUST_LOG requests verbose output; our
+        // LDAP boundary reports stable error codes and operation diagnostics.
+        .with(tracing_subscriber::filter::filter_fn(|metadata| {
+            ldap_log_target_allowed(metadata.target())
+        }))
         .with(
             tracing_subscriber::fmt::layer()
                 .with_timer(LocalTimer)
@@ -536,5 +546,51 @@ fn show_main_window(app: &AppHandle) {
         let _ = window.show();
         let _ = window.unminimize();
         let _ = window.set_focus();
+    }
+}
+
+#[cfg(test)]
+mod ldap_log_boundary_tests {
+    use super::*;
+    use std::sync::{Arc, Mutex};
+
+    #[derive(Clone)]
+    struct Capture(Arc<Mutex<Vec<u8>>>);
+    impl Write for Capture {
+        fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(data);
+            Ok(data.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn ldap_dependency_target_is_filtered_even_at_verbose_level() {
+        assert!(!ldap_log_target_allowed("ldap3"));
+        assert!(!ldap_log_target_allowed("ldap3::conn"));
+        assert!(ldap_log_target_allowed("app_lib::services::ldap"));
+        assert!(ldap_log_target_allowed("ldap30"));
+        let capture = Capture(Arc::new(Mutex::new(Vec::new())));
+        let writer = capture.clone();
+        let subscriber = tracing_subscriber::registry()
+            .with(EnvFilter::new("trace,ldap3::conn=trace"))
+            .with(tracing_subscriber::filter::filter_fn(|metadata| {
+                ldap_log_target_allowed(metadata.target())
+            }))
+            .with(
+                tracing_subscriber::fmt::layer()
+                    .with_ansi(false)
+                    .with_writer(move || writer.clone()),
+            );
+        tracing::subscriber::with_default(subscriber, || {
+            tracing::warn!(target: "ldap3::conn", "SYNTHETIC-PRIVATE-MARKER");
+            tracing::warn!(target: "ldap3", "SYNTHETIC-PRIVATE-MARKER");
+            tracing::warn!(target: "app_lib::services::ldap", code = "LDAP_PROTOCOL", "sanitized diagnostic");
+        });
+        let data = String::from_utf8(capture.0.lock().unwrap().clone()).unwrap();
+        assert!(!data.contains("SYNTHETIC-PRIVATE-MARKER"));
+        assert!(data.contains("LDAP_PROTOCOL"));
     }
 }

@@ -35,8 +35,8 @@ pub async fn parse_query_async(raw: &str) -> Result<ComputerQuery, AppError> {
     if let Ok(ip) = query.parse::<std::net::IpAddr>() {
         let name = tauri::async_runtime::spawn_blocking(move || reverse_dns(&ip))
             .await
-            .map_err(|error| AppError::Internal(format!("обратный DNS: {error}")))??;
-        debug!(ip = %ip, resolved = %name, "IP разрешён в имя обратным DNS");
+            .map_err(|_| AppError::Internal("Не удалось выполнить DNS-запрос".into()))??;
+        debug!("IP разрешён в имя обратным DNS");
         return classify_name(&name);
     }
     parse_query(raw)
@@ -59,7 +59,7 @@ pub fn parse_query(raw: &str) -> Result<ComputerQuery, AppError> {
 
     if let Ok(ip) = query.parse::<IpAddr>() {
         let name = reverse_dns(&ip)?;
-        debug!(ip = %ip, resolved = %name, "IP разрешён в имя обратным DNS");
+        debug!("IP разрешён в имя обратным DNS");
         return classify_name(&name);
     }
 
@@ -153,7 +153,7 @@ pub async fn find_computers(
     attributes: Vec<&str>,
 ) -> Result<Vec<NormalizedEntry>, AppError> {
     let filter = build_filter(query);
-    debug!(base = base_dn, filter = %filter, "LDAP: поиск компьютера");
+    debug!("LDAP: поиск компьютера");
     search(
         ldap,
         credentials.ldap_url,
@@ -261,26 +261,27 @@ pub fn reverse_dns(ip: &IpAddr) -> Result<String, AppError> {
 
     if rc != 0 {
         return Err(AppError::NotFound(format!(
-            "не удалось разрешить IP-адрес {ip} в имя компьютера \
+            "Не удалось разрешить IP-адрес в имя компьютера \
              (обратный DNS не отвечает, код {rc}). Введите имя компьютера вручную."
         )));
     }
     let len = host.iter().position(|&ch| ch == 0).unwrap_or(host.len());
     let name = String::from_utf16_lossy(&host[..len]);
     if name.trim().is_empty() {
-        return Err(AppError::NotFound(format!(
-            "обратный DNS вернул пустое имя для {ip}; введите имя компьютера вручную"
-        )));
+        return Err(AppError::NotFound(
+            "Обратный DNS вернул пустое имя. Введите имя компьютера вручную.".into(),
+        ));
     }
     Ok(name)
 }
 
 #[cfg(not(windows))]
-pub fn reverse_dns(ip: &IpAddr) -> Result<String, AppError> {
-    Err(AppError::Validation(format!(
-        "поиск по IP-адресу ({ip}) поддерживается только в Windows-сборке: \
+pub fn reverse_dns(_ip: &IpAddr) -> Result<String, AppError> {
+    Err(AppError::Validation(
+        "Поиск по IP-адресу поддерживается только в Windows-сборке: \
          введите имя компьютера вручную"
-    )))
+            .into(),
+    ))
 }
 
 #[cfg(test)]

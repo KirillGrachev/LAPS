@@ -80,12 +80,15 @@ pub async fn read_root_dse(ldap: &mut ldap3::Ldap, url: &str) -> RootDse {
     {
         Ok(value) => value,
         Err(e) => {
-            debug!(error = %e, "rootDSE недоступен (не критично)");
+            debug!(
+                code = classify_error(url, &e).code(),
+                "rootDSE недоступен (не критично)"
+            );
             return RootDse::default();
         }
     };
     if result.rc != 0 {
-        debug!(rc = result.rc, url, "rootDSE вернул ошибку (не критично)");
+        debug!(rc = result.rc, "rootDSE вернул ошибку (не критично)");
         return RootDse::default();
     }
     let mut root = RootDse::default();
@@ -135,22 +138,12 @@ pub struct NormalizedEntry {
     bins: HashMap<String, Vec<Vec<u8>>>,
 }
 
-/// Debug output never prints attribute values: entries contain LAPS
-/// secrets and a derive would print them fully, leaking into logs via
-/// `{:?}`. Only the DN and attribute names are printed - they are not
-/// secret and sufficient for search diagnostics.
+/// Debug output contains only counts, never server-controlled values, names or DNs.
 impl std::fmt::Debug for NormalizedEntry {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let mut attr_names: Vec<&str> = self.attrs.keys().map(String::as_str).collect();
-        attr_names.sort_unstable();
-        let mut bin_names: Vec<&str> = self.bins.keys().map(String::as_str).collect();
-        bin_names.sort_unstable();
         f.debug_struct("NormalizedEntry")
-            .field("dn", &self.dn)
             .field("attr_count", &self.attrs.len())
-            .field("attrs", &attr_names)
             .field("bin_count", &self.bins.len())
-            .field("bins", &bin_names)
             .finish()
     }
 }
@@ -326,9 +319,10 @@ mod tests {
         // Secret values never appear in debug output.
         assert!(!debug.contains("Sup3r-Secret-Value"));
         assert!(!debug.contains("0xDE"));
-        // DN and attribute names are printed - they are not secret and needed for diagnostics.
-        assert!(debug.contains("CN=WS01"));
-        assert!(debug.contains("mslaps-password"));
-        assert!(debug.contains("mslaps-encryptedpassword"));
+        // Names and DNs are also server-controlled and not needed in debug output.
+        assert!(!debug.contains("CN=WS01"));
+        assert!(!debug.contains("mslaps-password"));
+        assert!(!debug.contains("mslaps-encryptedpassword"));
+        assert!(debug.contains("attr_count"));
     }
 }

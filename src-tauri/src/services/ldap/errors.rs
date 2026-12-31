@@ -43,77 +43,87 @@ fn contains_ignore_ascii_case(haystack: &str, needle: &str) -> bool {
 /// The most common case in production domains: `rc=1` (operationsError) with
 /// the text "a successful bind must be completed" - the server forbids
 /// anonymous search. We turn it into a clear hint to fill in an account.
-pub(super) fn classify_search_result(url: &str, result: &ldap3::LdapResult) -> AppError {
-    let text = result.text.trim();
+pub(super) fn classify_search_result(_url: &str, result: &ldap3::LdapResult) -> AppError {
+    // Server diagnostic text, matched DN and referrals are untrusted. Only
+    // numeric result codes and recognized markers cross the error boundary.
+    tracing::debug!(rc = result.rc, "LDAP operation result");
     match result.rc {
-        0 => return AppError::Internal("не должно вызываться при rc=0".into()),
+        0 => return AppError::Internal("Получен неожиданный успешный код LDAP".into()),
         RC_INSUFFICIENT_ACCESS => {
-            return AppError::PermissionDenied(format!(
-                "недостаточно прав для операции на {url}: {text}. \
-                 Попросите администратора домена делегировать вашей учётной записи \
-                 соответствующие права (чтение атрибутов LAPS или «Reset password expiration»)."
-            ))
+            return AppError::PermissionDenied(
+                "Недостаточно прав для операции (код LDAP 50). Уточните делегированные права чтения LAPS или сброса срока пароля у администратора."
+                    .into(),
+            );
+        }
+        RC_INVALID_CREDENTIALS => {
+            return AppError::LdapAuth(auth_error_text(result.rc, &result.text));
         }
         RC_NO_SUCH_OBJECT => {
-            return AppError::NotFound(format!("объект не найден в каталоге {url}: {text}"))
+            return AppError::NotFound("Объект не найден в каталоге (код LDAP 32)".into());
         }
         RC_UNAVAILABLE | RC_BUSY => {
             return AppError::LdapUnreachable(format!(
-                "{url}: контроллер домена недоступен или перегружен (код {}): {text}",
+                "Сервер LDAP недоступен или занят (код {})",
                 result.rc
-            ))
+            ));
         }
         _ => {}
     }
-
-    let mentions_bind = text.contains(MARKER_BIND) || text.contains(MARKER_DSID);
+    let mentions_bind = contains_ignore_ascii_case(&result.text, MARKER_BIND)
+        || contains_ignore_ascii_case(&result.text, MARKER_DSID);
     if result.rc == RC_OPERATIONS_ERROR && mentions_bind {
-        return AppError::LdapAuth(format!(
-            "сервер {url} отклонил анонимный поиск: домен требует аутентификацию. \
-             Включите интегрированную аутентификацию или заполните «Учётная запись» и «Пароль» \
-             в настройках Active Directory. Подробности: {text}"
-        ));
+        return AppError::LdapAuth(
+            "Сервер требует аутентификацию для поиска (код LDAP 1). Проверьте учетную запись и права Active Directory."
+                .into(),
+        );
     }
     AppError::LdapProtocol(format!(
-        "операция завершилась с кодом {} ({}), сервер: {url}",
-        result.rc, text
+        "Операция завершилась ошибкой LDAP (код {})",
+        result.rc
     ))
 }
 
 pub(super) fn classify_error(url: &str, error: &LdapError) -> AppError {
     match error {
         LdapError::Timeout { .. } => AppError::LdapTimeout,
-        LdapError::Io { source } => classify_io_error(url, source),
+        LdapError::Io { source } => classify_io_error(source),
         LdapError::UnknownScheme(_) | LdapError::UrlParsing { .. } => {
-            AppError::Validation(format!("Некорректный адрес LDAP-сервера: {url}"))
+            AppError::Validation("Некорректный адрес LDAP-сервера".into())
         }
-        LdapError::FilterParsing => AppError::Validation("Некорректный фильтр поиска LDAP".into()),
-        other => {
-            let text = other.to_string();
-            if is_tls_error(&text) {
-                AppError::LdapTls(text)
-            } else {
-                AppError::LdapProtocol(text)
-            }
+        LdapError::FilterParsing => AppError::Validation("Некорректный фильтр LDAP".into()),
+        LdapError::NativeTLS { .. } => tls_failure(),
+        LdapError::LdapResult { result } => classify_search_result(url, result),
+        #[cfg(windows)]
+        LdapError::GssapiOperationError(_) | LdapError::NoGssapiToken => {
+            AppError::LdapAuth("Не удалось выполнить интегрированную аутентификацию".into())
         }
+        _ => AppError::LdapProtocol("Сбой обмена с LDAP-сервером".into()),
     }
 }
 
-fn classify_io_error(url: &str, io: &std::io::Error) -> AppError {
-    let text = io.to_string();
-    if is_tls_error(&text) {
-        return AppError::LdapTls(text);
+fn tls_failure() -> AppError {
+    AppError::LdapTls("Не удалось установить защищенное соединение. Проверьте доверие к сертификату и настройки TLS.".into())
+}
+
+fn classify_io_error(io: &std::io::Error) -> AppError {
+    // ldap3 can wrap a TLS handshake failure in an I/O error. Inspect its
+    // text only for classification; never return it or log it.
+    let diagnostic = zeroize::Zeroizing::new(io.to_string());
+    if is_tls_error(diagnostic.as_str()) {
+        return tls_failure();
     }
     use std::io::ErrorKind;
     match io.kind() {
         ErrorKind::TimedOut => AppError::LdapTimeout,
-        ErrorKind::ConnectionRefused => AppError::LdapUnreachable(format!(
-            "{url}: подключение отклонено (проверьте адрес и порт: 389 для ldap://, 636 для ldaps://)"
-        )),
+        ErrorKind::ConnectionRefused => AppError::LdapUnreachable(
+            "Соединение отклонено. Проверьте доступность LDAP и порт (389 или 636).".into(),
+        ),
         ErrorKind::ConnectionReset | ErrorKind::ConnectionAborted | ErrorKind::BrokenPipe => {
-            AppError::LdapUnreachable(format!("{url}: соединение разорвано сервером"))
+            AppError::LdapUnreachable("Соединение было прервано".into())
         }
-        _ => AppError::LdapUnreachable(format!("{url}: {io}")),
+        _ => AppError::LdapUnreachable(
+            "Не удалось установить или поддерживать соединение LDAP".into(),
+        ),
     }
 }
 
@@ -140,13 +150,13 @@ const AD_AUTH_REASONS: [(&str, &str); 9] = [
 /// (`... data 52e, v4f7c`), which we turn into a clear message.
 pub fn auth_error_text(rc: u32, text: &str) -> String {
     if rc != RC_INVALID_CREDENTIALS {
-        return format!("код {rc}: {}", text.trim());
+        return format!("Ошибка аутентификации LDAP (код {rc})");
     }
     extract_ad_data_code(text)
         .as_deref()
         .and_then(|code| AD_AUTH_REASONS.iter().find(|(known, _)| *known == code))
         .map_or_else(
-            || format!("отказано в аутентификации: {}", text.trim()),
+            || "Сервер отклонил учетные данные (код LDAP 49)".to_string(),
             |(_, message)| message.to_string(),
         )
 }
@@ -154,12 +164,14 @@ pub fn auth_error_text(rc: u32, text: &str) -> String {
 fn extract_ad_data_code(text: &str) -> Option<String> {
     let index = text.find(AD_DATA_MARKER)?;
     let rest = &text[index + AD_DATA_MARKER.len()..];
-    let code: String = rest.chars().take_while(|c| c.is_ascii_hexdigit()).collect();
-    if code.is_empty() {
-        None
-    } else {
-        Some(code.to_lowercase())
-    }
+    // All supported AD reasons are exactly three hexadecimal digits. A
+    // longer untrusted diagnostic token must not allocate a large string.
+    let code: String = rest
+        .chars()
+        .take(4)
+        .take_while(|c| c.is_ascii_hexdigit())
+        .collect();
+    (code.len() == 3).then(|| code.to_ascii_lowercase())
 }
 
 #[cfg(test)]
@@ -202,7 +214,7 @@ mod tests {
         match err {
             AppError::LdapAuth(message) => {
                 assert!(message.contains("аутентификацию"), "{message}");
-                assert!(message.contains("Пароль"), "{message}");
+                assert!(message.contains("код LDAP 1"), "{message}");
             }
             other => panic!("ожидался LdapAuth, получен {other:?}"),
         }
@@ -210,12 +222,13 @@ mod tests {
 
     #[test]
     /// A transport TLS failure is classified as LdapTls, a plain network
-    /// failure as LdapUnreachable; the error text is preserved unchanged.
+    /// failure as LdapUnreachable; the original diagnostic is never returned.
     fn classifies_io_tls_and_network_errors() {
         let tls_io = std::io::Error::other("invalid certificate: unknown ca");
         match classify_error("ldaps://dc1", &LdapError::Io { source: tls_io }) {
             AppError::LdapTls(text) => {
-                assert!(text.contains("certificate"), "{text}");
+                assert!(text.contains("TLS"), "{text}");
+                assert!(!text.contains("unknown ca"));
             }
             other => panic!("ожидался LdapTls, получен {other:?}"),
         }
@@ -238,9 +251,49 @@ mod tests {
         };
         match classify_search_result("ldap://dc1", &result) {
             AppError::PermissionDenied(message) => {
-                assert!(message.contains("делегировать"), "{message}");
+                assert!(message.contains("делегированные"), "{message}");
             }
             other => panic!("ожидался PermissionDenied, получен {other:?}"),
         }
+    }
+
+    #[test]
+    fn remote_result_and_transport_diagnostics_never_cross_ipc() {
+        let marker = "SYNTHETIC-PRIVATE-MARKER";
+        let endpoint = "ldaps://SYNTHETIC-ENDPOINT.demo.test";
+        for rc in [1, 4, 10, 32, 49, 50, 51, 52, 80] {
+            let result = ldap3::LdapResult {
+                rc,
+                matched: format!("CN={marker},DC=demo,DC=test"),
+                text: format!("bind denied: {marker}\n{endpoint}"),
+                refs: vec![endpoint.into()],
+                ctrls: vec![],
+            };
+            let error = classify_search_result(endpoint, &result);
+            let encoded = serde_json::to_string(&error).unwrap();
+            assert!(!encoded.contains(marker));
+            assert!(!encoded.contains(endpoint));
+            let wrapped = classify_error(endpoint, &LdapError::LdapResult { result });
+            assert!(!serde_json::to_string(&wrapped).unwrap().contains(marker));
+        }
+        for error in [
+            LdapError::Io {
+                source: std::io::Error::other(format!("certificate: {marker}")),
+            },
+            LdapError::Io {
+                source: std::io::Error::other(marker),
+            },
+            LdapError::UnknownScheme(marker.into()),
+            LdapError::AdapterInit(marker.into()),
+        ] {
+            let encoded = serde_json::to_string(&classify_error(endpoint, &error)).unwrap();
+            assert!(!encoded.contains(marker));
+            assert!(!encoded.contains(endpoint));
+        }
+        for rc in [49, 50, 80] {
+            assert!(!auth_error_text(rc, marker).contains(marker));
+        }
+        assert_eq!(extract_ad_data_code("data 52e, v1").as_deref(), Some("52e"));
+        assert!(extract_ad_data_code("data 52eeeee").is_none());
     }
 }

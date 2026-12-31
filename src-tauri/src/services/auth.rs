@@ -127,7 +127,10 @@ fn explicit_actor(account: &str, machine_name: Option<&str>) -> String {
 /// silently ignored: it is logged for diagnostics (without secrets).
 async fn log_unbind_error(ldap: &mut Ldap) {
     if let Err(error) = ldap.unbind().await {
-        tracing::warn!(%error, "не удалось разорвать LDAP-соединение после входа");
+        tracing::warn!(
+            code = crate::services::ldap::classify_transport_error("", &error).code(),
+            "не удалось разорвать LDAP-соединение после входа"
+        );
     }
 }
 

@@ -63,11 +63,7 @@ fn decrypt_identity(credentials: &DirectoryCredentials<'_>) -> Option<DecryptIde
             .or_else(|| domain_from_ldap_url(credentials.ldap_url))
             .or_else(current_domain),
     };
-    debug!(
-        domain = ?domain,
-        user,
-        "LAPS: дешифровка под явной учётной записью"
-    );
+    debug!("LAPS: дешифровка под явной учётной записью");
     Some(DecryptIdentity {
         domain,
         user: user.to_string(),
@@ -221,8 +217,6 @@ fn apply_decrypted(info: &mut LapsInfo, plain: parse::WindowsPlainPassword) {
     info.decrypt_error = None;
 }
 
-/// Max names in the ambiguous-search diagnostic.
-const AMBIGUOUS_LIST_LIMIT: usize = 8;
 /// Search for a computer and read its LAPS card.
 ///
 /// Errors are returned for transport/protocol problems, "not found" and
@@ -255,31 +249,25 @@ pub async fn search_computer(
     let _ = ldap.unbind().await;
 
     match entries.len() {
-        0 => Err(AppError::ComputerNotFound(format!(
-            "«{raw_query}» не найден в {base}. Проверьте имя; для машин вне \
-             стандартных контейнеров укажите точный Base DN в настройках."
-        ))),
+        0 => Err(AppError::ComputerNotFound(
+            "Объект не найден. Уточните имя компьютера и Base DN в настройках.".into(),
+        )),
         1 => {
             let info = laps_info_from_entry(&mut entries[0], credentials).await;
             ensure_password_readable(&info)?;
             info!(
-                computer = %info.computer_name,
                 flavor = info.flavor.audit_label(),
                 "LAPS: карточка компьютера получена"
             );
             Ok(info)
         }
         _ => {
-            let names: Vec<String> = entries
-                .iter_mut()
-                .map(|entry| {
-                    let name = build_laps_info(entry).computer_name;
-                    entry.scrub_laps_secrets();
-                    name
-                })
-                .take(AMBIGUOUS_LIST_LIMIT)
-                .collect();
-            Err(AppError::ComputerAmbiguous(names.join(", ")))
+            for entry in &mut entries {
+                entry.scrub_laps_secrets();
+            }
+            Err(AppError::ComputerAmbiguous(
+                "Уточните полное имя компьютера (FQDN)".into(),
+            ))
         }
     }
 }
@@ -292,12 +280,9 @@ fn ensure_password_readable(info: &LapsInfo) -> Result<(), AppError> {
         model::LapsFlavor::Legacy
         | model::LapsFlavor::WindowsPlain
         | model::LapsFlavor::WindowsEncrypted => Ok(()),
-        model::LapsFlavor::None => Err(AppError::NoLapsData(format!(
-            "Компьютер {} найден, но пароля LAPS не видно: машина не управляется LAPS, \
-             пароль ещё не сгенерирован, либо вашей учётной записи не делегировано \
-             право чтения атрибутов LAPS (AD скрывает атрибуты без прав).",
-            info.computer_name
-        ))),
+        model::LapsFlavor::None => Err(AppError::NoLapsData(
+            "Компьютер найден, но пароль LAPS не виден. Проверьте настройку LAPS и делегированные права чтения атрибутов.".into(),
+        )),
     }
 }
 
@@ -323,9 +308,10 @@ pub async fn rotate_password(
             return Err(e);
         }
     };
-    let mut entry = before.into_iter().next().ok_or_else(|| {
-        AppError::ComputerNotFound(format!("объект {dn} не найден или перемещён"))
-    })?;
+    let mut entry = before
+        .into_iter()
+        .next()
+        .ok_or_else(|| AppError::ComputerNotFound("Объект не найден для обновления".into()))?;
     let info_before = laps_info_from_entry(&mut entry, credentials).await;
 
     let mods = match build_rotation_mods(&info_before, mode) {
@@ -336,7 +322,7 @@ pub async fn rotate_password(
         }
     };
 
-    debug!(dn, mods = mods.len(), "LDAP: модификация срока истечения");
+    debug!(mods = mods.len(), "LDAP: модификация срока истечения");
     let result = ldap.with_timeout(OPERATION_TIMEOUT).modify(dn, mods).await;
     let result = match result {
         Ok(result) => result,
@@ -363,7 +349,7 @@ pub async fn rotate_password(
         Some(mut entry) => laps_info_from_entry(&mut entry, credentials).await,
         None => info_before,
     };
-    info!(dn, mode = ?mode, "LAPS: срок истечения обновлён");
+    info!("LAPS: срок истечения обновлён");
     Ok(info)
 }
 
