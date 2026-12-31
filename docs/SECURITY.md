@@ -148,26 +148,23 @@ Out of scope:
 - A live-domain penetration test and an independent review have not been
   performed for this rewrite.
 
-## Dependency audit exclusions
+## Dependency audit
 
-CI runs `cargo audit` (RustSec) and OSV Scanner against `package-lock.json` and
-`src-tauri/Cargo.lock`; both fail the build on any finding except the documented
-exclusions below. Exclusions are limited to advisories for crates that are
-present in the lockfile but are not compiled into the Windows binary, and are
-pruned as soon as the crate leaves the dependency graph.
+CI runs RustSec and OSV against the locked dependency graph. No dependency
+advisories are ignored. The three former exceptions for RUSTSEC-2026-0370
+(`zvariant`), RUSTSEC-2026-0371 (`zbus_names`) and RUSTSEC-2026-0372
+(`zvariant_derive`) were removed after migrating both Linux D-Bus consumers
+to `zbus` 6.11.1; the standalone unmaintained crates are no longer in Cargo.lock.
 
-- RUSTSEC-2026-0370 (`zvariant`), RUSTSEC-2026-0371 (`zbus_names`),
-  RUSTSEC-2026-0372 (`zvariant_derive`): unmaintained with no fixed release;
-  OSV reports every version affected. The crates are reached only through
-  `zbus` 5.19.1, which `tauri-plugin-single-instance` and `tauri-plugin-opener`
-  pull in behind `cfg(target_os = "linux")`; `cargo tree -i zbus` on a Windows
-  host prints nothing, so they are absent from the Windows dependency graph.
-  `tauri-plugin-single-instance` 2.5.5 is already the latest stable release.
+The released Tauri single-instance 2.5.5 and opener 2.7.3 crates do not yet
+contain the compatible migration. The temporary, reviewed local backports in
+`src-tauri/vendor/` retain the official source provenance, licenses and platform
+implementations; see each BACKPORT.md for precise scope and upstream references.
+CI tests the native single-instance lifecycle and opener's FileManager1/portal
+fallback using a mock service on a private D-Bus session. The source-origin
+CycloneDX manifests retain advisory coverage for those crates in addition to
+the current npm and Cargo locks. Replace the backports when tested upstream
+releases provide the same fixes.
 
-These are recorded in `src-tauri/.cargo/audit.toml` (cargo-audit) and in
-`osv-scanner.toml` (OSV Scanner, applied by `.github/workflows/osv-scanner.yml`
-via `--config`). Real vulnerabilities are not excluded: they are fixed by
-dependency updates. RUSTSEC-2026-0724 (`zbus` DoS, published 2026-12-26) is
-fixed by `zbus` 5.19.1 and is not excluded. Verified 2026-12-28: `cargo audit`
-reports 0 vulnerabilities; `glib` 0.22.11 in the lockfile is unaffected by
-RUSTSEC-2024-0429 (fixed in glib 0.20.0), so no glib exception is needed.
+RUSTSEC-2026-0724 (zbus DoS) was fixed by earlier dependency updates. The current
+resolved graph was scanned with no exceptions; see CI for ongoing results.
