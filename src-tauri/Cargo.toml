@@ -69,6 +69,9 @@ image = { version = "0.25", default-features = false, features = ["png"] }
 # Нативный буфер обмена: WebView2 иначе показывает запрос доступа к clipboard.
 arboard = "3"
 
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
 [target.'cfg(windows)'.dependencies]
 # Интегрированная аутентификация (Kerberos/NTLM текущей сессии Windows) через SSPI.
 ldap3 = { version = "0.11", features = ["gssapi"] }
@@ -86,6 +89,7 @@ windows = { version = "0.61.3", features = [
     "Win32_Graphics_Dwm",
     "Win32_Security",
     "Win32_Security_Cryptography",
+    "Win32_Storage_FileSystem",
     "Win32_System_DataExchange",
     "Win32_System_LibraryLoader",
     "Win32_System_Memory",

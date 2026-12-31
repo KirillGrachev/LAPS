@@ -1,7 +1,5 @@
 //! System commands: environment info, opening external links.
 
-use std::path::PathBuf;
-
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, State};
 use tauri_plugin_opener::OpenerExt;
@@ -463,60 +461,24 @@ pub fn spawn_clipboard_expiry(state: AppState, app: AppHandle) {
     });
 }
 
-/// Builds a diagnostics folder: app logs, audit logs, config without secrets.
+/// Exports a bounded set of local diagnostics, preserving their disk format.
 #[tauri::command]
 pub async fn collect_diagnostics(app: AppHandle) -> Result<String, AppError> {
-    let state = app.state::<AppState>();
-    let config_dir = state.config_dir.clone();
+    use crate::services::diagnostics::{self, ExportPermit};
 
-    let target = run_blocking(move || -> Result<PathBuf, AppError> {
-        let target = config_dir.join(format!(
-            "diagnostics-{}",
-            crate::services::laps::time::archive_stamp_local()
-        ));
-        std::fs::create_dir_all(&target)?;
-        // Collection problems must not break the whole report: record them and
-        // attach a separate file so the engineer sees the incompleteness.
-        let mut copy_errors: Vec<String> = Vec::new();
-        for name in ["config.json", "window.json"] {
-            let source = config_dir.join(name);
-            if source.is_file() {
-                if let Err(e) = std::fs::copy(&source, target.join(name)) {
-                    copy_errors.push(format!("{}: {e}", source.display()));
-                }
-            }
-        }
-        match std::fs::read_dir(config_dir.join("logs")) {
-            Ok(entries) => {
-                for entry in entries.flatten() {
-                    if entry.path().is_file() {
-                        if let Err(e) = std::fs::copy(entry.path(), target.join(entry.file_name()))
-                        {
-                            copy_errors.push(format!("{}: {e}", entry.path().display()));
-                        }
-                    }
-                }
-            }
-            Err(e) => copy_errors.push(format!("logs: {e}")),
-        }
-        if !copy_errors.is_empty() {
-            let _ = std::fs::write(
-                target.join("errors.txt"),
-                format!("Ошибки сборки диагностики:\n{}", copy_errors.join("\n")),
-            );
-        }
-        std::fs::write(
-            target.join("environment.txt"),
-            format!(
-                "KMAruda LAPS {}\nOS: {}\nARCH: {}\n",
-                env!("CARGO_PKG_VERSION"),
-                std::env::consts::OS,
-                std::env::consts::ARCH
-            ),
-        )?;
-        Ok(target)
+    let permit = ExportPermit::acquire()
+        .ok_or_else(|| AppError::Internal("Diagnostic export already running".into()))?;
+    let config_dir = app.state::<AppState>().config_dir.clone();
+    let target = run_blocking(move || {
+        let _permit = permit;
+        diagnostics::collect(
+            &config_dir,
+            &crate::services::laps::time::archive_stamp_local(),
+        )
+        .map_err(|_| AppError::Internal("Diagnostic export failed".into()))
     })
-    .await?;
+    .await
+    .map_err(|_| AppError::Internal("Diagnostic export failed".into()))?;
 
     let path = target.to_string_lossy().into_owned();
     let _ = app.opener().open_path(path.clone(), None::<String>);
