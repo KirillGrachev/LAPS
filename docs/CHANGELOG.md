@@ -4,6 +4,14 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.6.6]
+
+### Security and reliability
+
+- Reject nonexistent or ambiguous local expiration times and unavailable offset data without panicking or generating an unsafe expiration modification.
+- Keep ownership of pending search and rotation operations in the shared search state. Prevent late results and stale password actions after clear, tab remount or session changes; prevent overlapping operations from leaving the interface busy. Clear only the matching clipboard lease for stale copy receipts when automatic clearing is enabled.
+- Return stable LDAP error categories and known diagnostic codes instead of raw server text, distinguished names or transport details. Keep raw dependency diagnostic payloads out of application logs and record sanitized failure audit details, preserving successful business audit fields and structured connection diagnostics.
+
 ## [2.6.5]
 
 ### Security and reliability
@@ -451,6 +459,7 @@ All notable changes to this project are documented here. The format follows
   local audit and a Russian/English interface. The AD layer used PowerShell
   scripts and the system LAPS module.
 
+[2.6.6]: https://github.com/KirillGrachev/LAPS/compare/v2.6.5...v2.6.6
 [2.6.5]: https://github.com/KirillGrachev/LAPS/compare/v2.6.4...v2.6.5
 [2.6.4]: https://github.com/KirillGrachev/LAPS/compare/v2.6.3...v2.6.4
 [2.6.3]: https://github.com/KirillGrachev/LAPS/compare/v2.6.2...v2.6.3
