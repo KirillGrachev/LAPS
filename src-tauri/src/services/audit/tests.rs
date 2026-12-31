@@ -1,6 +1,7 @@
 use super::*;
-use flate2::{write::GzEncoder, Compression};
-use std::io::Read;
+use flate2::{read::GzDecoder, write::GzEncoder, Compression};
+use std::fs::File;
+use std::io::{BufRead, BufReader, Read};
 
 fn temp_dir(tag: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("kmaruda-laps-audit-{tag}-{}", std::process::id()));
@@ -226,9 +227,9 @@ fn list_cache_hit_matches_cold_path_and_append_invalidates() {
         ));
     }
 
-    assert!(logger.cached_events().is_none(), "кэш пуст до первого list");
+    assert!(logger.cached_index().is_none(), "кэш пуст до первого list");
     let cold = logger.list(3, 0).expect("страница");
-    assert!(logger.cached_events().is_some(), "кэш заполнен первым list");
+    assert!(logger.cached_index().is_some(), "кэш заполнен первым list");
     let hot = logger.list(3, 0).expect("страница");
     assert_eq!(cold.total, hot.total);
     let targets = |page: &AuditPage| {
@@ -245,7 +246,7 @@ fn list_cache_hit_matches_cold_path_and_append_invalidates() {
         "WS07".into(),
         "OK",
     ));
-    assert!(logger.cached_events().is_none(), "append сбросил кэш");
+    assert!(logger.cached_index().is_none(), "append сбросил кэш");
     let fresh = logger.list(10, 0).expect("страница");
     assert_eq!(fresh.total, 8);
     assert_eq!(fresh.entries.first().unwrap().target, "WS07");
@@ -270,10 +271,10 @@ fn archive_previous_run_invalidates_cache() {
 
     let before = logger.list(10, 0).expect("страница");
     assert_eq!(before.total, 3);
-    assert!(logger.cached_events().is_some());
+    assert!(logger.cached_index().is_some());
 
     logger.archive_previous_run();
-    assert!(logger.cached_events().is_none(), "архивация сбросила кэш");
+    assert!(logger.cached_index().is_none(), "архивация сбросила кэш");
 
     logger.append(AuditLogger::event(
         "TEST\\user@PC".into(),
@@ -618,7 +619,7 @@ fn incomplete_audit_history_keeps_readable_rows_and_retries() {
     assert_eq!(page.total, 2);
     assert_eq!(page.entries[0].target, "NEW");
     assert_eq!(page.entries[1].target, "OLD");
-    assert!(logger.cached_events().is_none());
+    assert!(logger.cached_index().is_none());
     let older = logger.list(1, 1).unwrap();
     assert_eq!(older.entries[0].target, "OLD");
 
@@ -627,7 +628,7 @@ fn incomplete_audit_history_keeps_readable_rows_and_retries() {
     let repaired = logger.list(2, 0).unwrap();
     assert!(!repaired.incomplete);
     assert_eq!(repaired.total, 2);
-    assert!(logger.cached_events().is_some());
+    assert!(logger.cached_index().is_some());
     let _ = fs::remove_dir_all(&dir);
 }
 
@@ -645,7 +646,7 @@ fn a_broken_synthetic_archive_does_not_hide_the_live_log() {
     assert!(page.incomplete);
     assert_eq!(page.entries.len(), 1);
     assert_eq!(page.entries[0].target, "LIVE");
-    assert!(logger.cached_events().is_none());
+    assert!(logger.cached_index().is_none());
     let _ = fs::remove_dir_all(&dir);
 }
 
@@ -803,12 +804,12 @@ fn incomplete_archive_inventory_is_not_cached() {
     assert!(partial.incomplete);
     assert_eq!(partial.total, 1);
     assert_eq!(partial.entries[0].target, "test-host");
-    assert!(logger.cached_events().is_none());
+    assert!(logger.cached_index().is_none());
     fs::remove_file(invalid).unwrap();
     let repaired = logger.list(10, 0).unwrap();
     assert!(!repaired.incomplete);
     assert_eq!(repaired.total, 1);
-    assert!(logger.cached_events().is_some());
+    assert!(logger.cached_index().is_some());
     let _ = fs::remove_dir_all(&dir);
 }
 
@@ -1474,4 +1475,189 @@ fn migration_reader_and_writer_io_errors_are_sanitized() {
     .to_string();
     assert!(write_error.contains("AUDIT_MIGRATION_WRITE_FAILED"));
     assert!(!write_error.contains("synthetic-private-writer-path"));
+}
+
+fn history_event(ts: &str, target: &str) -> AuditEvent {
+    AuditEvent {
+        ts: ts.into(),
+        actor: "synthetic actor".into(),
+        action: AuditAction::Search,
+        target: target.into(),
+        flavor: None,
+        code: "OK".into(),
+        details: Some("fixture".into()),
+    }
+}
+
+fn history_json_rows(events: &[AuditEvent], encrypt: bool) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    for event in events {
+        let line = serde_json::to_string(event).unwrap();
+        let line = if encrypt {
+            secure::seal_text(&line).unwrap()
+        } else {
+            line
+        };
+        bytes.extend_from_slice(line.as_bytes());
+        bytes.push(b'\n');
+    }
+    bytes
+}
+
+#[test]
+fn compact_history_matches_exact_lexical_sequence_order_and_offsets() {
+    let dir = temp_dir("compact-history-order");
+    let logger = AuditLogger::new(dir.clone());
+    let oldest = [
+        history_event("2026-12-31T12:00:00.000+03:00", "old-one"),
+        history_event("2026-12-31T12:00:00.000+03:00", "old-tie"),
+        history_event("2026-12-31T11:00:00.000+00:00", "old-utc"),
+    ];
+    let newer = [
+        history_event("2026-12-31T12:00:00.000+03:00", "new-tie"),
+        history_event("legacy-lexical-key", "legacy-key"),
+    ];
+    let live = [
+        history_event("2026-12-31T12:00:00.000+03:00", "live-tie"),
+        history_event("2026-12-31T13:00:00.000+05:00", "live-offset"),
+    ];
+    fs::write(
+        dir.join("audit-2026-12-31-120000.log.gz"),
+        gzip_member(&history_json_rows(&oldest, false)),
+    )
+    .unwrap();
+    fs::write(
+        dir.join("audit-2026-12-31-120001.log.gz"),
+        gzip_member(&history_json_rows(&newer, true)),
+    )
+    .unwrap();
+    fs::write(logger.log_path(), history_json_rows(&live, true)).unwrap();
+    let mut expected: Vec<_> = oldest
+        .iter()
+        .chain(&newer)
+        .chain(&live)
+        .enumerate()
+        .collect();
+    expected.sort_by(|(seq_a, a), (seq_b, b)| b.ts.cmp(&a.ts).then(seq_b.cmp(seq_a)));
+    for (limit, offset) in [(0, 0), (1, 0), (3, 2), (500, 0), (2, 6), (10, u32::MAX)] {
+        let page = logger.list(limit, offset).unwrap();
+        let ordered: Vec<_> = expected
+            .iter()
+            .skip(offset as usize)
+            .take(limit.clamp(1, 500) as usize)
+            .map(|(_, event)| *event)
+            .collect();
+        assert_eq!(page.total, expected.len());
+        assert!(!page.incomplete);
+        assert_eq!(
+            serde_json::to_value(&page.entries).unwrap(),
+            serde_json::to_value(ordered).unwrap()
+        );
+    }
+    assert!(logger.cached_index().is_some());
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn compact_history_rebuilds_after_external_source_identity_change() {
+    let dir = temp_dir("compact-history-source-change");
+    let logger = AuditLogger::new(dir.clone());
+    let old = history_event("2026-12-31T12:00:00.000+00:00", "old-host");
+    fs::write(logger.log_path(), history_json_rows(&[old], false)).unwrap();
+    assert_eq!(logger.list(10, 0).unwrap().entries[0].target, "old-host");
+    let replacement = dir.join("replacement.tmp");
+    let new = history_event("2026-12-31T12:00:01.000+00:00", "new-host");
+    fs::write(&replacement, history_json_rows(&[new], false)).unwrap();
+    fs::rename(&replacement, logger.log_path()).unwrap();
+    let updated = logger.list(10, 0).unwrap();
+    assert_eq!(updated.total, 1);
+    assert_eq!(updated.entries[0].target, "new-host");
+    assert!(!updated.incomplete);
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn compact_history_fingerprint_rejects_changed_row_even_with_same_metadata() {
+    let dir = temp_dir("compact-history-fingerprint");
+    let path = dir.join(LOG_FILE);
+    let old = history_json_rows(
+        &[history_event("2026-12-31T12:00:00.000+00:00", "old-host")],
+        false,
+    );
+    let replacement = history_json_rows(
+        &[history_event("2026-12-31T12:00:00.000+00:00", "new-host")],
+        false,
+    );
+    assert_eq!(old.len(), replacement.len());
+    fs::write(&path, &old).unwrap();
+    let index = history::HistoryIndex::build(vec![path.clone()], false).unwrap();
+    let modified = fs::metadata(&path).unwrap().modified().unwrap();
+    let mut file = OpenOptions::new().write(true).open(&path).unwrap();
+    file.write_all(&replacement).unwrap();
+    file.sync_all().unwrap();
+    drop(file);
+    let file = OpenOptions::new().write(true).open(&path).unwrap();
+    file.set_times(fs::FileTimes::new().set_modified(modified))
+        .unwrap();
+    drop(file);
+    assert!(
+        index.matches(&[path], false),
+        "synthetic metadata deliberately restored"
+    );
+    assert!(matches!(
+        index.page(10, 0),
+        Err(history::HistoryError::Changed)
+    ));
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn compact_history_reads_all_gzip_members_and_flags_trailing_damage() {
+    let dir = temp_dir("compact-history-gzip-members");
+    let logger = AuditLogger::new(dir.clone());
+    let archive_path = dir.join("audit-2026-12-31-120000.log.gz");
+    let one = history_event("2026-12-31T12:00:00.000+00:00", "first-member");
+    let two = history_event("2026-12-31T12:00:01.000+00:00", "second-member");
+    let mut gzip = gzip_member(&history_json_rows(&[one], false));
+    gzip.extend(gzip_member(&history_json_rows(&[two], false)));
+    fs::write(&archive_path, &gzip).unwrap();
+    let complete = logger.list(10, 0).unwrap();
+    assert_eq!(complete.total, 2);
+    assert!(!complete.incomplete);
+    assert_eq!(complete.entries[0].target, "second-member");
+    gzip.extend_from_slice(b"synthetic trailing garbage");
+    fs::write(&archive_path, gzip).unwrap();
+    let partial = logger.list(10, 0).unwrap();
+    assert_eq!(partial.total, 2);
+    assert!(partial.incomplete);
+    assert_eq!(partial.entries[0].target, "second-member");
+    assert!(logger.cached_index().is_none());
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn compact_history_page_budget_never_silently_shortens_page_or_offsets() {
+    let dir = temp_dir("compact-history-page-budget");
+    let path = dir.join(LOG_FILE);
+    let first = history_event("2026-12-31T12:00:00.000+00:00", "first-host");
+    let second = history_event("2026-12-31T12:00:01.000+00:00", "second-host");
+    let single = serde_json::to_vec(&first)
+        .unwrap()
+        .len()
+        .max(serde_json::to_vec(&second).unwrap().len());
+    fs::write(&path, history_json_rows(&[first, second], false)).unwrap();
+    let index = history::HistoryIndex::build(vec![path], false).unwrap();
+    let budget = 128 + 2 + single;
+    let error = index.page_with_budget(2, 0, budget).unwrap_err();
+    assert!(
+        matches!(error, history::HistoryError::App(ref error) if error.to_string().contains("AUDIT_PAGE_TOO_LARGE"))
+    );
+    let first_page = index.page_with_budget(1, 0, budget).unwrap();
+    let second_page = index.page_with_budget(1, 1, budget).unwrap();
+    assert_eq!(first_page.total, 2);
+    assert_eq!(second_page.total, 2);
+    assert_eq!(first_page.entries[0].target, "second-host");
+    assert_eq!(second_page.entries[0].target, "first-host");
+    assert!(serde_json::to_vec(&first_page).unwrap().len() <= budget);
+    let _ = fs::remove_dir_all(&dir);
 }
