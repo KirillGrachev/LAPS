@@ -47,8 +47,7 @@ export function assertLanguageSources(config, patchedScript, compilerLog) {
 }
 export function assertStage(version, files, checksumText, metadata, uploaded) {
     const required = namesForVersion(version);
-    const expected = [...Object.keys(required.msi), required.setup, required.portable, required.sbom, required.checksums];
-    if (files.some((file) => file.name === required.symbols)) expected.push(required.symbols);
+    const expected = [...Object.keys(required.msi), required.setup, required.portable, required.symbols, required.sbom, required.checksums];
     exactSet(files.map((file) => file.name), expected, 'release assets');
     for (const file of files) {
         if (!Number.isSafeInteger(file.size) || file.size <= 0 || !shaPattern.test(file.sha256)) throw new Error('invalid file metadata: ' + file.name);

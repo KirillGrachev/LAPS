@@ -43,6 +43,9 @@ The Cargo lockfile records the crate version too; run
 
 ## Release assets
 
+Release and dry-run packaging require the exact 41-file set below, including
+the non-empty PDB symbols archive; missing artifacts fail verification.
+
 | Asset | Contents |
 | --- | --- |
 | `KMAruda.LAPS_X.Y.Z_x64-setup.exe` | NSIS installer, 35 installer languages, per-user or per-machine, WebView2 bootstrapper |
