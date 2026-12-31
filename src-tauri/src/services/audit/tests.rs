@@ -1,5 +1,5 @@
 use super::*;
-#[cfg(windows)]
+use flate2::{write::GzEncoder, Compression};
 use std::io::Read;
 
 fn temp_dir(tag: &str) -> PathBuf {
@@ -87,7 +87,7 @@ fn sealing_failure_writes_no_plaintext() {
         Err(AppError::Audit("seal broken".into()))
     };
 
-    let result = AuditLogger::write_migrated_lines_with(reader, &mut writer, broken);
+    let result = migration::write_lines(reader, &mut writer, broken);
     assert!(result.is_err(), "сбой шифрования прерывает миграцию");
     assert!(writer.is_empty(), "plaintext не попадает в временный файл");
 }
@@ -1095,4 +1095,383 @@ fn archive_live_handle_pins_source_until_completed_publication() {
         .unwrap();
     assert_eq!(decoded, b"synthetic live record");
     let _ = fs::remove_dir_all(&dir);
+}
+
+fn synthetic_seal(line: &str) -> Result<String, AppError> {
+    Ok(format!("KMENC1:{line}"))
+}
+
+fn gzip_member(bytes: &[u8]) -> Vec<u8> {
+    let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
+    encoder.write_all(bytes).unwrap();
+    encoder.finish().unwrap()
+}
+
+#[test]
+fn migration_reader_enforces_exact_row_and_decoded_boundaries() {
+    use std::io::{sink, Cursor};
+    let mut exact_row = vec![b'x'; MAX_AUDIT_RECORD_BYTES];
+    exact_row[0] = b'#';
+    exact_row.push(b'\n');
+    let mut copied = Vec::new();
+    assert!(!migration::write_lines(
+        BufReader::new(Cursor::new(&exact_row)),
+        &mut copied,
+        synthetic_seal
+    )
+    .unwrap());
+    assert_eq!(copied, exact_row);
+    let oversized = vec![b'x'; MAX_AUDIT_RECORD_BYTES + 1];
+    assert!(migration::write_lines(
+        BufReader::new(Cursor::new(oversized)),
+        &mut sink(),
+        synthetic_seal
+    )
+    .unwrap_err()
+    .to_string()
+    .contains("AUDIT_MIGRATION_ROW_LIMIT"));
+
+    let mut exact_source = vec![b'x'; MAX_AUDIT_SOURCE_BYTES];
+    for row in exact_source.as_chunks_mut::<1024>().0 {
+        row[0] = b'#';
+        row[1023] = b'\n';
+    }
+    assert!(!migration::write_lines(
+        BufReader::new(Cursor::new(&exact_source)),
+        &mut sink(),
+        synthetic_seal
+    )
+    .unwrap());
+    exact_source.push(b'x');
+    assert!(migration::write_lines(
+        BufReader::new(Cursor::new(exact_source)),
+        &mut sink(),
+        synthetic_seal
+    )
+    .unwrap_err()
+    .to_string()
+    .contains("AUDIT_MIGRATION_DECODED_LIMIT"));
+}
+
+#[test]
+fn migration_caps_sealed_row_and_total_output() {
+    use std::io::{sink, Cursor};
+    let row_error = migration::write_lines(
+        BufReader::new(Cursor::new(b"legacy\n")),
+        &mut sink(),
+        |_| Ok("x".repeat(MAX_AUDIT_RECORD_BYTES + 1)),
+    )
+    .unwrap_err();
+    assert!(row_error
+        .to_string()
+        .contains("AUDIT_MIGRATION_OUTPUT_ROW_LIMIT"));
+    let input = "legacy\n".repeat(MAX_AUDIT_SOURCE_BYTES / MAX_AUDIT_RECORD_BYTES + 1);
+    let total_error =
+        migration::write_lines(BufReader::new(Cursor::new(input)), &mut sink(), |_| {
+            Ok("x".repeat(MAX_AUDIT_RECORD_BYTES - 1))
+        })
+        .unwrap_err();
+    assert!(total_error
+        .to_string()
+        .contains("AUDIT_MIGRATION_OUTPUT_LIMIT"));
+}
+
+#[test]
+fn migration_invalid_plaintext_and_oversized_unterminated_row_preserve_bytes() {
+    let dir = temp_dir("migration-rollback-plain");
+    let path = dir.join(LOG_FILE);
+    for (bytes, code) in [
+        (
+            b"valid legacy\n\xff\n".to_vec(),
+            "AUDIT_MIGRATION_INVALID_UTF8",
+        ),
+        (
+            vec![b'x'; MAX_AUDIT_RECORD_BYTES + 1],
+            "AUDIT_MIGRATION_ROW_LIMIT",
+        ),
+    ] {
+        fs::write(&path, &bytes).unwrap();
+        let error = migration::migrate_file(&path, synthetic_seal).unwrap_err();
+        assert!(error.to_string().contains(code));
+        assert_eq!(fs::read(&path).unwrap(), bytes);
+        assert!(!migration::temp_path(&path, std::process::id(), 0).exists());
+    }
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn migration_valid_unterminated_rows_normalize_only_on_success() {
+    let dir = temp_dir("migration-unterminated-valid");
+    let path = dir.join(LOG_FILE);
+    fs::write(&path, b"# header\r\nlegacy one\r\nlegacy two").unwrap();
+    migration::migrate_file(&path, synthetic_seal).unwrap();
+    assert_eq!(
+        fs::read(&path).unwrap(),
+        b"# header\nKMENC1:legacy one\nKMENC1:legacy two\n"
+    );
+    let unchanged = b"# header\r\nKMENC1:already sealed";
+    fs::write(&path, unchanged).unwrap();
+    migration::migrate_file(&path, |_| panic!("sealed rows must not be resealed")).unwrap();
+    assert_eq!(fs::read(&path).unwrap(), unchanged);
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn migration_concatenated_gzip_members_preserve_all_rows() {
+    let dir = temp_dir("migration-multi-gzip");
+    let path = dir.join("audit-2026-12-31-120000.log.gz");
+    let mut gzip = gzip_member(b"# header\nfirst legacy\n");
+    gzip.extend(gzip_member(b"second legacy\nthird legacy"));
+    fs::write(&path, gzip).unwrap();
+    migration::migrate_file(&path, synthetic_seal).unwrap();
+    let mut decoded = Vec::new();
+    GzDecoder::new(File::open(&path).unwrap())
+        .read_to_end(&mut decoded)
+        .unwrap();
+    assert_eq!(
+        decoded,
+        b"# header\nKMENC1:first legacy\nKMENC1:second legacy\nKMENC1:third legacy\n"
+    );
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn migration_corrupt_gzip_trailing_data_and_decompression_limit_rollback() {
+    let dir = temp_dir("migration-gzip-rollback");
+    let path = dir.join("audit-2026-12-31-120000.log.gz");
+    let mut trailing = gzip_member(b"valid legacy\n");
+    trailing.extend_from_slice(b"not another gzip member");
+    let mut corrupt = gzip_member(b"valid legacy\n");
+    corrupt.truncate(corrupt.len() - 3);
+    let mut encoder = GzEncoder::new(Vec::new(), Compression::fast());
+    let mut row = vec![b'x'; 1024];
+    row[0] = b'#';
+    row[1023] = b'\n';
+    for _ in 0..MAX_AUDIT_SOURCE_BYTES / row.len() {
+        encoder.write_all(&row).unwrap();
+    }
+    encoder.write_all(b"x").unwrap();
+    let bomb = encoder.finish().unwrap();
+    for (bytes, code) in [
+        (trailing, "AUDIT_MIGRATION_READ_FAILED"),
+        (corrupt, "AUDIT_MIGRATION_READ_FAILED"),
+        (bomb, "AUDIT_MIGRATION_DECODED_LIMIT"),
+    ] {
+        fs::write(&path, &bytes).unwrap();
+        let result = migration::migrate_file(&path, synthetic_seal).unwrap_err();
+        assert!(result.to_string().contains(code));
+        assert_eq!(fs::read(&path).unwrap(), bytes);
+        assert!(!migration::temp_path(&path, std::process::id(), 0).exists());
+    }
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn migration_seal_failure_after_valid_row_and_temp_collision_preserve_original() {
+    let dir = temp_dir("migration-seal-rollback");
+    let path = dir.join(LOG_FILE);
+    let original = b"first legacy\nsecond legacy\n";
+    fs::write(&path, original).unwrap();
+    let stale = migration::temp_path(&path, std::process::id(), 0);
+    fs::write(&stale, b"existing temp sentinel").unwrap();
+    let result = migration::migrate_file(&path, |line| {
+        if line == "second legacy" {
+            Err(AppError::Audit("synthetic-private-path".into()))
+        } else {
+            synthetic_seal(line)
+        }
+    })
+    .unwrap_err()
+    .to_string();
+    assert!(result.contains("AUDIT_MIGRATION_SEAL_FAILED"));
+    assert!(!result.contains("synthetic-private-path"));
+    assert_eq!(fs::read(&path).unwrap(), original);
+    assert_eq!(fs::read(&stale).unwrap(), b"existing temp sentinel");
+    assert!(!migration::temp_path(&path, std::process::id(), 1).exists());
+    migration::migrate_file(&path, synthetic_seal).unwrap();
+    assert_eq!(
+        fs::read(&path).unwrap(),
+        b"KMENC1:first legacy\nKMENC1:second legacy\n"
+    );
+    assert_eq!(fs::read(&stale).unwrap(), b"existing temp sentinel");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn migration_exhausted_temp_names_never_overwrite_existing_files() {
+    let dir = temp_dir("migration-temp-limit");
+    let path = dir.join(LOG_FILE);
+    fs::write(&path, b"legacy\n").unwrap();
+    for attempt in 0..migration::MAX_TEMP_ATTEMPTS {
+        fs::write(
+            migration::temp_path(&path, std::process::id(), attempt),
+            attempt.to_le_bytes(),
+        )
+        .unwrap();
+    }
+    assert!(migration::migrate_file(&path, synthetic_seal)
+        .unwrap_err()
+        .to_string()
+        .contains("AUDIT_MIGRATION_TEMP_COLLISION_LIMIT"));
+    assert_eq!(fs::read(&path).unwrap(), b"legacy\n");
+    for attempt in 0..migration::MAX_TEMP_ATTEMPTS {
+        assert_eq!(
+            fs::read(migration::temp_path(&path, std::process::id(), attempt)).unwrap(),
+            attempt.to_le_bytes()
+        );
+    }
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[cfg(windows)]
+#[test]
+fn migration_atomic_replace_failure_preserves_original_and_temp_cleanup() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let dir = temp_dir("migration-replace-failure");
+    let path = dir.join(LOG_FILE);
+    fs::write(&path, b"legacy\n").unwrap();
+    // External reader allows reads but denies deletion/replacement.
+    let pinned = OpenOptions::new()
+        .read(true)
+        .share_mode(1)
+        .open(&path)
+        .unwrap();
+    let result = migration::migrate_file(&path, synthetic_seal).unwrap_err();
+    assert!(result
+        .to_string()
+        .contains("AUDIT_MIGRATION_REPLACE_FAILED"));
+    assert_eq!(fs::read(&path).unwrap(), b"legacy\n");
+    assert!(!migration::temp_path(&path, std::process::id(), 0).exists());
+    drop(pinned);
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn failed_live_migration_defers_startup_archive_and_append_keeps_new_row_separate() {
+    let dir = temp_dir("migration-startup-preserve");
+    let logger = AuditLogger::new(dir.clone());
+    let original = b"invalid legacy\xff";
+    fs::write(logger.log_path(), original).unwrap();
+    logger.prepare_previous_run();
+    assert_eq!(fs::read(logger.log_path()).unwrap(), original);
+    assert!(logger.archives().paths.is_empty());
+    logger.append(AuditLogger::event(
+        "synthetic actor".into(),
+        AuditAction::Search,
+        "new-host".into(),
+        "OK",
+    ));
+    let bytes = fs::read(logger.log_path()).unwrap();
+    assert!(bytes.starts_with(original));
+    assert_eq!(bytes[original.len()], b'\n');
+    let page = logger.list(10, 0).unwrap();
+    assert!(page.incomplete);
+    assert_eq!(page.total, 1);
+    assert_eq!(page.entries[0].target, "new-host");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn append_separator_preserves_terminated_and_unterminated_mixed_rows() {
+    for terminated in [true, false] {
+        let dir = temp_dir(if terminated {
+            "append-boundary-terminated"
+        } else {
+            "append-boundary-unterminated"
+        });
+        let logger = AuditLogger::new(dir.clone());
+        let legacy = AuditLogger::event(
+            "synthetic actor".into(),
+            AuditAction::Search,
+            "legacy-host".into(),
+            "OK",
+        );
+        let sealed = AuditLogger::event(
+            "synthetic actor".into(),
+            AuditAction::Search,
+            "sealed-host".into(),
+            "OK",
+        );
+        let mut original = format_line(&legacy).into_bytes();
+        original.push(b'\n');
+        original.extend_from_slice(secure::seal_text(&format_line(&sealed)).unwrap().as_bytes());
+        if terminated {
+            original.push(b'\n');
+        }
+        fs::write(logger.log_path(), &original).unwrap();
+        logger.append(AuditLogger::event(
+            "synthetic actor".into(),
+            AuditAction::Search,
+            "new-host".into(),
+            "OK",
+        ));
+        let bytes = fs::read(logger.log_path()).unwrap();
+        assert!(bytes.starts_with(&original));
+        assert_eq!(bytes[original.len()] == b'\n', !terminated);
+        let page = logger.list(10, 0).unwrap();
+        assert!(!page.incomplete);
+        assert_eq!(page.total, 3);
+        assert!(page.entries.iter().any(|e| e.target == "new-host"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+}
+
+#[test]
+fn append_boundary_check_fails_closed_on_missing_last_byte() {
+    use std::io::Cursor;
+    let mut empty = Cursor::new(Vec::<u8>::new());
+    assert!(!append_needs_separator(&mut empty, 0).unwrap());
+    assert!(append_needs_separator(&mut empty, 1)
+        .unwrap_err()
+        .to_string()
+        .contains("AUDIT_APPEND_BOUNDARY_CHECK_FAILED"));
+    assert!(empty.into_inner().is_empty());
+}
+
+#[test]
+fn migration_reader_and_writer_io_errors_are_sanitized() {
+    struct FailingReader {
+        first: bool,
+    }
+    impl Read for FailingReader {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            if self.first {
+                self.first = false;
+                let bytes = b"one legacy\n";
+                buf[..bytes.len()].copy_from_slice(bytes);
+                Ok(bytes.len())
+            } else {
+                Err(std::io::Error::other("synthetic-private-reader-path"))
+            }
+        }
+    }
+    let mut output = Vec::new();
+    let read_error = migration::write_lines(
+        BufReader::new(FailingReader { first: true }),
+        &mut output,
+        synthetic_seal,
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(read_error.contains("AUDIT_MIGRATION_READ_FAILED"));
+    assert!(!read_error.contains("synthetic-private-reader-path"));
+    assert_eq!(output, b"KMENC1:one legacy\n");
+    struct FailingWriter;
+    impl Write for FailingWriter {
+        fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+            Err(std::io::Error::other("synthetic-private-writer-path"))
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let write_error = migration::write_lines(
+        BufReader::new(&b"legacy\n"[..]),
+        &mut FailingWriter,
+        synthetic_seal,
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(write_error.contains("AUDIT_MIGRATION_WRITE_FAILED"));
+    assert!(!write_error.contains("synthetic-private-writer-path"));
 }
