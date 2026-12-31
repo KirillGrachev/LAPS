@@ -7,6 +7,7 @@ pub mod auth;
 pub(crate) mod clipboard;
 pub mod config;
 pub mod crypto;
+pub(crate) mod diagnostics;
 pub mod laps;
 pub mod ldap;
 pub mod secure;
