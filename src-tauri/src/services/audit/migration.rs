@@ -16,7 +16,7 @@ use crate::{error::AppError, services::secure};
 
 // A valid gzip of at most 20 MiB decoded data needs only small framing
 // overhead. Give it an extra MiB without permitting unbounded input/output.
-const MAX_GZIP_MEDIA_BYTES: usize = MAX_AUDIT_SOURCE_BYTES + 1024 * 1024;
+pub(super) const MAX_GZIP_MEDIA_BYTES: usize = MAX_AUDIT_SOURCE_BYTES + 1024 * 1024;
 pub(super) const MAX_TEMP_ATTEMPTS: u32 = 32;
 
 fn error(code: &'static str) -> AppError {

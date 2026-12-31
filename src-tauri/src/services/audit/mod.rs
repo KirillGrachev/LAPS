@@ -29,24 +29,22 @@
 //! of the operation, the target computer, the subject and the result.
 
 mod archive;
+mod history;
 mod migration;
 mod model;
 mod reader;
 pub use model::{AuditAction, AuditEvent, AuditPage};
 
-use std::fs::{self, File, OpenOptions};
-use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
+use std::fs::{self, OpenOptions};
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-
-use flate2::read::GzDecoder;
 
 use tracing::warn;
 use zeroize::Zeroizing;
 
 use crate::error::AppError;
 use crate::services::secure;
-use reader::{read_bounded_line, AuditLine};
 
 /// Prefix/suffix of the gzip archive name for past runs:
 /// `audit-2026-10-05-134207.log.gz` (like Minecraft's latest.log: the
@@ -210,19 +208,9 @@ pub struct AuditLogger {
     /// Serializes append/rotation/read: Tauri commands may run
     /// in parallel, but there is only one log file.
     lock: Arc<Mutex<()>>,
-    /// Full sorted audit list in delivery order (newest on top). Built
-    /// on the first `list`, then served without touching the media.
-    /// Commands get a logger clone per call, so `Arc` shares the cache
-    /// between clones and the inner `Mutex` allows mutation under `&self`.
-    /// Reads and resets happen only under the main `lock`.
-    cache: Arc<Mutex<Option<Arc<Vec<AuditEvent>>>>>,
-}
-
-/// Event with a sort key (`ts`, `seq`) for `list`.
-struct KeptEvent {
-    ts: String,
-    seq: usize,
-    event: AuditEvent,
+    /// Complete ordering index shared across logger clones. No decoded events
+    /// are retained; readers and resets run under the main logger lock.
+    cache: Arc<Mutex<Option<Arc<history::HistoryIndex>>>>,
 }
 
 /// Only complete scans authorize retention deletion.
@@ -367,8 +355,8 @@ impl AuditLogger {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
-    /// Cached log list in delivery order, if it has been built already.
-    fn cached_events(&self) -> Option<Arc<Vec<AuditEvent>>> {
+    /// Cached complete locator index, if it has been built already.
+    fn cached_index(&self) -> Option<Arc<history::HistoryIndex>> {
         self.cache
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -586,161 +574,60 @@ impl AuditLogger {
         }
     }
 
-    /// Reads a log page (newest on top) ACROSS ALL MEDIA: the live file of
-    /// the current run plus gzip archives of past runs. Pagination is
-    /// continuous: offset/limit count over the combined list.
-    ///
-    /// A single run's log is small; archives are unpacked streaming,
-    /// broken lines are skipped.
-    /// Sources in "old generations -> new" order: archives from oldest to
-    /// newest, then the live file of the current run. Within a file, lines
-    /// are in write order.
-    /// Newest first: after reversing the "old->new" sequence, a stable
-    /// descending ts sort keeps, for identical timestamps, the order
-    /// "written later - higher in the output".
-    ///
-    /// Walking the media is expensive (unpacking archives + DPAPI-decrypting
-    /// every line), so the full sorted list is cached in memory: repeated
-    /// pages and `total` are served from it. The cache is reset on any
-    /// mutation of the media (`append`, rotation/archiving).
-    pub fn list(&self, limit: u32, offset: u32) -> Result<AuditPage, AppError> {
-        let _guard = self.lock();
-        let limit = limit.clamp(1, 500) as usize;
-        let offset = offset as usize;
-
-        if let Some(events) = self.cached_events() {
-            let total = events.len();
-            let entries = events.iter().skip(offset).take(limit).cloned().collect();
-            return Ok(AuditPage {
-                entries,
-                total,
-                incomplete: false,
-            });
-        }
-
-        let mut total = 0usize;
-        let mut seq = 0usize;
-        // The cache serves arbitrary pages and the full event count, so the
-        // cold walk materializes the whole log, not just the top
-        // `offset + limit` entries. The expensive part (DPAPI) is paid
-        // anyway, and all subsequent pages are served from the cache.
-        let mut events: Vec<KeptEvent> = Vec::new();
+    fn history_sources(&self) -> (Vec<PathBuf>, bool) {
         let inventory = self.archives();
         let mut incomplete = inventory.incomplete;
-        if incomplete {
-            warn!("Audit archive inventory incomplete");
-        }
         let mut sources = inventory.paths;
         if sources.len() > MAX_ARCHIVES {
-            // Retention normally ensures this; do not silently include an
-            // unbounded number of unexpected files and do not delete them.
-            warn!(
-                archives = sources.len(),
-                "Audit archive count exceeds retention"
-            );
             sources.truncate(MAX_ARCHIVES);
             incomplete = true;
         }
         sources.reverse();
         sources.push(self.log_path());
-        let mut row = Vec::new();
+        (sources, incomplete)
+    }
 
-        for (index, path) in sources.into_iter().enumerate() {
-            let is_archive = path
-                .file_name()
-                .and_then(|name| name.to_str())
-                .map(|name| name.ends_with(ARCHIVE_SUFFIX))
-                .unwrap_or(false);
-            let file = match File::open(&path) {
-                Ok(file) => file,
-                // The live log need not exist before the first audit event.
-                Err(err) if !is_archive && err.kind() == std::io::ErrorKind::NotFound => continue,
-                Err(_) => {
-                    incomplete = true;
-                    warn!(source = index + 1, "Audit source could not be opened");
-                    continue;
-                }
-            };
-            let mut reader: Box<dyn BufRead> = if is_archive {
-                Box::new(BufReader::new(GzDecoder::new(file)))
+    /// Exact ordered audit page, with only compact locators cached. A source
+    /// change invalidates the index and retries once under the logger lock.
+    pub fn list(&self, limit: u32, offset: u32) -> Result<AuditPage, AppError> {
+        let _guard = self.lock();
+        let limit = limit.clamp(1, 500) as usize;
+        let offset = offset as usize;
+        for _ in 0..2 {
+            let (paths, inventory_incomplete) = self.history_sources();
+            let index = if let Some(cached) = self
+                .cached_index()
+                .filter(|index| index.matches(&paths, inventory_incomplete))
+            {
+                cached
             } else {
-                Box::new(BufReader::new(file))
+                self.invalidate_cache();
+                match history::HistoryIndex::build(paths, inventory_incomplete) {
+                    Ok(index) => Arc::new(index),
+                    Err(history::HistoryError::Changed) => continue,
+                    Err(history::HistoryError::App(error)) => return Err(error),
+                }
             };
-            let mut remaining = MAX_AUDIT_SOURCE_BYTES;
-            let mut skipped = 0usize;
-            let mut oversized = 0usize;
-            loop {
-                match read_bounded_line(
-                    reader.as_mut(),
-                    &mut row,
-                    MAX_AUDIT_RECORD_BYTES,
-                    &mut remaining,
-                ) {
-                    Ok(AuditLine::Record) => {}
-                    Ok(AuditLine::Oversized) => {
-                        oversized += 1;
-                        continue;
-                    }
-                    Ok(AuditLine::End) => break,
-                    Ok(AuditLine::BudgetExhausted) => {
-                        incomplete = true;
-                        warn!(
-                            source = index + 1,
-                            "Audit source reached decoded byte limit"
-                        );
-                        break;
-                    }
-                    Err(_) => {
-                        incomplete = true;
-                        warn!(source = index + 1, "Audit source read failed");
-                        break;
-                    }
-                }
-                let Ok(line) = std::str::from_utf8(&row) else {
-                    skipped += 1;
-                    continue;
-                };
-                match parse_line(line) {
-                    Some(event) => {
-                        total += 1;
-                        seq += 1;
-                        events.push(KeptEvent {
-                            ts: event.ts.clone(),
-                            seq,
-                            event,
-                        });
-                    }
-                    None if !line.trim().is_empty() && !line.starts_with('#') => skipped += 1,
-                    None => {}
-                }
+            if !index.incomplete {
+                *self
+                    .cache
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(index.clone());
             }
-            if skipped > 0 || oversized > 0 {
-                incomplete = true;
-                // Only counts and source ordinal; never raw record, paths or
-                // decoder error text.
-                warn!(
-                    source = index + 1,
-                    skipped, oversized, "Audit source contains unreadable rows"
-                );
+            match index.page(limit, offset) {
+                Ok(mut page) => {
+                    let (paths, inventory_incomplete) = self.history_sources();
+                    if index.matches(&paths, inventory_incomplete) {
+                        return Ok(page);
+                    }
+                    history::wipe_page(&mut page);
+                    self.invalidate_cache();
+                }
+                Err(history::HistoryError::Changed) => self.invalidate_cache(),
+                Err(history::HistoryError::App(error)) => return Err(error),
             }
         }
-
-        events.sort_by(|a, b| b.ts.cmp(&a.ts).then(b.seq.cmp(&a.seq)));
-        let events: Vec<AuditEvent> = events.into_iter().map(|e| e.event).collect();
-        let entries = events.iter().skip(offset).take(limit).cloned().collect();
-        // Cache complete history only. A partial read must be retried
-        // on refresh so an operator can repair/restore media without restarting.
-        if !incomplete {
-            *self
-                .cache
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(Arc::new(events));
-        }
-        Ok(AuditPage {
-            entries,
-            total,
-            incomplete,
-        })
+        Err(AppError::Audit("AUDIT_HISTORY_CHANGED".into()))
     }
 }
 

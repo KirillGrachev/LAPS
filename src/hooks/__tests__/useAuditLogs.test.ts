@@ -120,6 +120,23 @@ describe('useAuditLogs', () => {
         expect(ipc.invoke).toHaveBeenCalledTimes(4);
     });
 
+    it('keeps the requested offset and clears old rows on a bounded-page error', async () => {
+        ipc.invoke
+            .mockResolvedValueOnce({ entries: [first], total: 20 })
+            .mockRejectedValueOnce(new Error('AUDIT_PAGE_TOO_LARGE'))
+            .mockResolvedValueOnce({ entries: [second], total: 20 });
+        const { result } = renderHook(useAuditLogs);
+        await waitFor(() => expect(result.current.logs).toEqual([first]));
+        await act(async () => result.current.setPage(1));
+        await waitFor(() => expect(result.current.error).toContain('AUDIT_PAGE_TOO_LARGE'));
+        expect(result.current.logs).toEqual([]);
+        expect(result.current.page).toBe(1);
+        await act(async () => result.current.refresh());
+        expect(ipc.invoke).toHaveBeenLastCalledWith('list_audit', { limit: AUDIT_PAGE_SIZE, offset: AUDIT_PAGE_SIZE });
+        expect(result.current.logs).toEqual([second]);
+        expect(result.current.error).toBeNull();
+    });
+
     it('marks readable partial history and clears the warning after a successful retry', async () => {
         ipc.invoke
             .mockResolvedValueOnce({ entries: [first], total: 1, incomplete: true })
