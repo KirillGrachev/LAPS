@@ -67,7 +67,7 @@ pub async fn save_config(
     let mut event = AuditLogger::event(
         actor,
         AuditAction::ConfigSaved,
-        saved.ldap_url.clone(),
+        "connection-policy".into(),
         "OK",
     );
     event.details = Some(format!(
@@ -90,25 +90,7 @@ pub async fn test_ldap_connection(state: State<'_, AppState>) -> Result<Connecti
     let credentials = session.credentials()?;
     let result = crate::services::laps::test_connection(&credentials, &auth_mode).await;
 
-    let (code, details) = match &result {
-        Ok(test) => (
-            "OK".to_string(),
-            format!(
-                "bind {} мс ({}), сервер: {}",
-                test.bind_ms,
-                auth_mode,
-                test.server_dns_name.as_deref().unwrap_or("?")
-            ),
-        ),
-        Err(e) => (e.code().to_string(), truncate_for_log(&e.to_string())),
-    };
-    let mut event = AuditLogger::event(
-        session.actor.clone(),
-        AuditAction::ConnectionTest,
-        session.config.ldap_url.clone(),
-        code,
-    );
-    event.details = Some(details);
+    let event = connection_test_event(&session.actor, &auth_mode, &result);
     write_audit(&state, session.audit_enabled(), event).await;
     session.ensure_current(&state).await?;
 
@@ -123,24 +105,32 @@ pub async fn embedded_profile_meta() -> Result<Option<EmbeddedProfileInfo>, AppE
     run_blocking(move || Ok(crate::services::config::embedded::profile_meta())).await
 }
 
-/// Single-line message excerpt for the log.
-fn truncate_for_log(message: &str) -> String {
-    const MAX_LEN: usize = 200;
-    let mut result = String::with_capacity(MAX_LEN + 1);
-    let mut count = 0usize;
-    for c in message.chars() {
-        if count >= MAX_LEN {
-            break;
-        }
-        if !c.is_control() {
-            result.push(c);
-            count += 1;
-        }
-    }
-    if count >= MAX_LEN {
-        result.push('…');
-    }
-    result
+/// Connection diagnostics retain the outcome, timing and mode without server
+/// identities or free-form remote diagnostic text in the audit.
+fn connection_test_event(
+    actor: &str,
+    auth_mode: &str,
+    result: &Result<ConnectionTest, AppError>,
+) -> crate::services::audit::AuditEvent {
+    let (code, details) = match result {
+        Ok(test) => (
+            "OK",
+            Some(format!(
+                "bind_ms={}, mode={auth_mode}, server_identified={}",
+                test.bind_ms,
+                test.server_dns_name.is_some()
+            )),
+        ),
+        Err(error) => (error.code(), None),
+    };
+    let mut event = AuditLogger::event(
+        actor.to_string(),
+        AuditAction::ConnectionTest,
+        "ldap-connection".into(),
+        code,
+    );
+    event.details = details;
+    event
 }
 
 /// Computes the transport type from the LDAP configuration.
@@ -162,13 +152,22 @@ mod tests {
     use super::*;
 
     #[test]
-    fn truncates_long_message_to_single_line() {
-        let long = "ошибка ".repeat(100);
-        let truncated = truncate_for_log(&long);
-        assert!(truncated.chars().count() <= 201);
-        assert!(!truncated.contains('\n'));
-        assert!(truncate_for_log("коротко\nмногострочно").contains("коротко"));
-        assert!(!truncate_for_log("коротко\nмногострочно").contains('\n'));
+    fn connection_audit_contains_no_raw_error_or_server_identity() {
+        let marker = "SYNTHETIC-PRIVATE-MARKER";
+        let failed = Err(AppError::LdapTls(format!("certificate: {marker}")));
+        let event = connection_test_event("synthetic-actor", "account", &failed);
+        assert_eq!(event.code, "LDAP_TLS");
+        assert!(event.details.is_none());
+        assert!(!serde_json::to_string(&event).unwrap().contains(marker));
+        let success = Ok(ConnectionTest {
+            bind_ms: 123,
+            server_dns_name: Some(marker.into()),
+            default_naming_context: Some(marker.into()),
+            auth_mode: "account".into(),
+        });
+        let event = connection_test_event("synthetic-actor", "account", &success);
+        assert!(event.details.as_deref().unwrap().contains("bind_ms=123"));
+        assert!(!serde_json::to_string(&event).unwrap().contains(marker));
     }
 
     #[test]

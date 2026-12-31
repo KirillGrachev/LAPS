@@ -11,7 +11,7 @@
 //!    anonymous search; the error is classified in `errors.rs`).
 
 use ldap3::{LdapConnAsync, LdapConnSettings};
-use tracing::{debug, info};
+use tracing::{debug, info, warn};
 use url::Url;
 
 use crate::error::AppError;
@@ -73,10 +73,9 @@ impl TransportPlan {
         let start_tls = url.scheme() == "ldap";
         // Defensive invariant: the plan is always encrypted (ldaps:// or ldap:// + StartTLS).
         if !is_secure_transport(url.as_str(), start_tls) {
-            return Err(AppError::LdapInsecure(format!(
-                "{url}: соединение не шифруется. Используйте ldaps://<dc>:636 \
-                 или StartTLS (Настройки → Active Directory)."
-            )));
+            return Err(AppError::LdapInsecure(
+                "Требуется защищенное соединение LDAP (LDAPS или StartTLS)".into(),
+            ));
         }
         // `as_str()` lowercases the scheme (an old config.json may carry
         // `LDAP://DC1`) and keeps the rest of the URL untouched, matching
@@ -108,10 +107,20 @@ pub(super) async fn connect(
         .await
         .map_err(|e| classify_error(credentials.ldap_url.trim(), &e))?;
 
-    ldap3::drive!(conn);
+    // ldap3's drive! macro logs the raw error Display, including remote
+    // result text. Keep the driver alive with the same spawn semantics and
+    // emit only an application-owned diagnostic code on failure.
+    tokio::spawn(async move {
+        if let Err(error) = conn.drive().await {
+            warn!(
+                code = classify_error("", &error).code(),
+                "LDAP connection driver failed"
+            );
+        }
+    });
 
     if plan.start_tls {
-        info!(url = %plan.url, "StartTLS включён (автоматически для ldap://)");
+        info!("StartTLS включён (автоматически для ldap://)");
     }
     Ok(ldap)
 }
@@ -186,19 +195,15 @@ pub(super) async fn bind(
                     "Не удалось определить имя хоста контроллера домена из адреса сервера".into(),
                 )
             })?;
-            debug!(fqdn = %fqdn, "LDAP: интегрированная аутентификация (GSSAPI/SSPI)");
+            debug!("LDAP: интегрированная аутентификация (GSSAPI/SSPI)");
             let result = ldap
                 .with_timeout(OPERATION_TIMEOUT)
                 .sasl_gssapi_bind(&fqdn)
                 .await
                 .map_err(|e| classify_error(credentials.ldap_url, &e))?;
             if result.rc != 0 {
-                return Err(AppError::LdapAuth(format!(
-                    "домен отклонил интегрированную аутентификацию текущего пользователя Windows: \
-                     код {} ({})",
-                    result.rc,
-                    result.text.trim()
-                )));
+                debug!(rc = result.rc, "LDAP integrated bind rejected");
+                return Err(AppError::LdapAuth(auth_error_text(result.rc, &result.text)));
             }
             return Ok(started.elapsed().as_millis() as u64);
         }
@@ -226,6 +231,7 @@ pub(super) async fn bind(
         .await
         .map_err(|e| classify_error(credentials.ldap_url, &e))?;
     if result.rc != 0 {
+        debug!(rc = result.rc, "LDAP simple bind rejected");
         return Err(AppError::LdapAuth(auth_error_text(result.rc, &result.text)));
     }
     let elapsed = started.elapsed().as_millis() as u64;

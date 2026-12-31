@@ -38,8 +38,7 @@ pub async fn search_computer(
                 )),
                 false => match info.flavor {
                     crate::services::laps::LapsFlavor::WindowsEncrypted => {
-                        let reason = info.decrypt_error.as_deref().unwrap_or("unknown");
-                        Some(truncate_details(&format!("decrypt=unavailable: {reason}")))
+                        Some("decrypt=unavailable".to_string())
                     }
                     _ => None,
                 },
@@ -56,15 +55,7 @@ pub async fn search_computer(
             .await;
         }
         Err(e) => {
-            audit_err(
-                &state,
-                audit_enabled,
-                &actor,
-                AuditAction::SearchFailed,
-                query.trim(),
-                e,
-            )
-            .await;
+            audit_err(&state, audit_enabled, &actor, AuditAction::SearchFailed, e).await;
         }
     }
     session.ensure_current(&state).await?;
@@ -120,10 +111,6 @@ pub async fn rotate_password(
     let credentials = session.credentials()?;
     let result = crate::services::laps::rotate_password(&credentials, &dn, &rotation).await;
 
-    let target = match &result {
-        Ok(info) => info.computer_name.clone(),
-        Err(_) => dn.clone(),
-    };
     match &result {
         Ok(info) => {
             let details = Some(match &rotation {
@@ -135,22 +122,14 @@ pub async fn rotate_password(
                 audit_enabled,
                 &actor,
                 AuditAction::Rotate,
-                &target,
+                &info.computer_name,
                 info,
                 details,
             )
             .await;
         }
         Err(e) => {
-            audit_err(
-                &state,
-                audit_enabled,
-                &actor,
-                AuditAction::RotateFailed,
-                &target,
-                e,
-            )
-            .await;
+            audit_err(&state, audit_enabled, &actor, AuditAction::RotateFailed, e).await;
         }
     }
     session.ensure_current(&state).await?;
@@ -180,33 +159,6 @@ pub async fn note_password_copied(
     Ok(())
 }
 
-/// Details for the audit log: a single line of bounded length (LDAP error
-/// texts can be several hundred characters long).
-///
-/// Single-pass truncation with a counter: `result.chars().count()` in the old
-/// variant recounted the whole string on every iteration - O(n²) on long
-/// texts. The `len` counter equals the number of appended characters, so the
-/// `count >= MAX_LEN` conditions are identical to the previous ones and the
-/// semantics are preserved.
-fn truncate_details(message: &str) -> String {
-    const MAX_LEN: usize = 300;
-    let mut result = String::new();
-    let mut len = 0;
-    for c in message.chars() {
-        if len >= MAX_LEN {
-            break;
-        }
-        if !c.is_control() {
-            result.push(c);
-            len += 1;
-        }
-    }
-    if len >= MAX_LEN {
-        result.push('…');
-    }
-    result
-}
-
 /// Audit success: single event constructor and log write.
 ///
 /// The event base comes from [`AuditLogger::event`] (time, actor, action,
@@ -227,35 +179,48 @@ async fn audit_ok(
     write_audit(state, enabled, event).await;
 }
 
-/// Audit failure: code from the typed [`AppError`] and truncated text.
-///
-/// The event base is [`AuditLogger::event`] with [`AppError::code`], details
-/// are [`truncate_details`] applied to the [`AppError`] text; the password is
-/// never written to the log.
+/// Failure events preserve the operation and machine-readable code, not raw
+/// protocol diagnostics or the user-supplied DN/query.
+fn failure_event(
+    actor: &str,
+    action: AuditAction,
+    error: &AppError,
+) -> crate::services::audit::AuditEvent {
+    let target = match action {
+        AuditAction::SearchFailed => "computer-lookup",
+        AuditAction::RotateFailed => "computer-expiration",
+        _ => "ldap-operation",
+    };
+    AuditLogger::event(actor.to_string(), action, target.to_string(), error.code())
+}
+
 async fn audit_err(
     state: &AppState,
     enabled: bool,
     actor: &str,
     action: AuditAction,
-    target: &str,
     error: &AppError,
 ) {
-    let mut event = AuditLogger::event(actor.to_string(), action, target.to_string(), error.code());
-    event.details = Some(truncate_details(&error.to_string()));
-    write_audit(state, enabled, event).await;
+    write_audit(state, enabled, failure_event(actor, action, error)).await;
 }
 
 #[cfg(test)]
 mod tests {
-    use super::truncate_details;
+    use super::*;
 
     #[test]
-    fn truncates_long_details_to_single_line() {
-        let long = "ошибка ".repeat(100);
-        let truncated = truncate_details(&long);
-        assert!(truncated.chars().count() <= 301);
-        assert!(!truncated.contains('\n'));
-        assert!(truncate_details("коротко\nмногострочно").contains("коротко"));
-        assert!(!truncate_details("коротко\nмногострочно").contains('\n'));
+    fn failed_operation_audit_does_not_store_raw_diagnostic() {
+        let error = AppError::LdapProtocol(
+            "SYNTHETIC-PRIVATE-MARKER ldaps://demo.invalid CN=private".into(),
+        );
+        for action in [AuditAction::SearchFailed, AuditAction::RotateFailed] {
+            let event = failure_event("synthetic-actor", action, &error);
+            let serialized = serde_json::to_string(&event).unwrap();
+            assert_eq!(event.code, "LDAP_PROTOCOL");
+            assert!(event.details.is_none());
+            assert!(!serialized.contains("SYNTHETIC-PRIVATE-MARKER"));
+            assert!(!serialized.contains("ldaps://"));
+            assert!(!serialized.contains("CN="));
+        }
     }
 }

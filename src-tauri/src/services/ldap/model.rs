@@ -119,9 +119,9 @@ impl<'a> DirectoryCredentials<'a> {
 impl Debug for DirectoryCredentials<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("DirectoryCredentials")
-            .field("ldap_url", &self.ldap_url)
-            .field("base_dn", &self.base_dn)
-            .field("bind_dn", &self.bind_dn)
+            .field("ldap_url", &"<redacted>")
+            .field("base_dn", &"<redacted>")
+            .field("bind_dn_present", &self.bind_dn.is_some())
             .field("password", &"<redacted>")
             .field("use_start_tls", &self.use_start_tls)
             .field("allow_invalid_tls", &self.allow_invalid_tls)
@@ -150,6 +150,9 @@ mod tests {
         .expect("валидный адрес");
         let formatted = format!("{:?}", creds);
         assert!(!formatted.contains("secret-password"));
+        assert!(!formatted.contains("company.ru"));
+        assert!(!formatted.contains("DC=company"));
+        assert!(!formatted.contains("CN=service"));
         assert!(formatted.contains("<redacted>"));
     }
 
