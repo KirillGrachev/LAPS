@@ -26,23 +26,26 @@ pub async fn list_audit(
 /// the "Log folder" button must not silently do nothing.
 #[tauri::command]
 pub async fn open_audit_folder(app: AppHandle) -> Result<(), AppError> {
-    let state = app.state::<AppState>();
-    let path = state.audit.log_path();
-    let dir = path
-        .parent()
-        .ok_or_else(|| AppError::Internal("у журнала нет родительского каталога".into()))?;
+    run_blocking(move || {
+        let state = app.state::<AppState>();
+        let path = state.audit.log_path();
+        let dir = path
+            .parent()
+            .ok_or_else(|| AppError::Internal("у журнала нет родительского каталога".into()))?;
 
-    state.audit.ensure_dir()?;
+        state.audit.ensure_dir()?;
 
-    let opener = app.opener();
-    let dir_text: String = dir.to_string_lossy().into();
-    let result = if path.exists() {
-        opener
-            .reveal_item_in_dir(&path)
-            .or_else(|_| opener.open_path(dir_text.clone(), None::<String>))
-    } else {
-        opener.open_path(dir_text, None::<String>)
-    };
+        let opener = app.opener();
+        let dir_text: String = dir.to_string_lossy().into();
+        let result = if path.exists() {
+            opener
+                .reveal_item_in_dir(&path)
+                .or_else(|_| opener.open_path(dir_text.clone(), None::<String>))
+        } else {
+            opener.open_path(dir_text, None::<String>)
+        };
 
-    result.map_err(|e| AppError::Internal(format!("не удалось открыть папку журнала: {e}")))
+        result.map_err(|e| AppError::Internal(format!("не удалось открыть папку журнала: {e}")))
+    })
+    .await
 }

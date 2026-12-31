@@ -19,13 +19,13 @@ jobs:
     name: Scan dependency lockfiles
     uses: google/osv-scanner-action/.github/workflows/osv-scanner-reusable.yml@b063649de1d90608953d3544d68935524358a428 # v2.8.1
     with:
-      # Vulnerability exceptions are declared in ./osv-scanner.toml (point
-      # ignores with provenance; evidence: docs/SECURITY.md). --config applies
-      # it to every lockfile: per-directory autodetection would not reach
-      # src-tauri/Cargo.lock from a root-level config.
+      # Check the locked graph and the original registry identities of both
+      # local plugin backports; no vulnerabilities are ignored.
       scan-args: |-
         --lockfile=./package-lock.json
         --lockfile=./src-tauri/Cargo.lock
+        --lockfile=./src-tauri/vendor/tauri-plugin-single-instance/upstream.cdx.json
+        --lockfile=./src-tauri/vendor/tauri-plugin-opener/upstream.cdx.json
         --config=./osv-scanner.toml
       fail-on-vuln: true
       upload-sarif: true
