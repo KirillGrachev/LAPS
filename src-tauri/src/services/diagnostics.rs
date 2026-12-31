@@ -75,48 +75,11 @@ fn date(value: &str) -> bool {
         })
 }
 
-fn archive_stamp(value: &str) -> bool {
-    use time::{macros::format_description, PrimitiveDateTime};
-
-    if !value.is_ascii() {
-        return false;
-    }
-    let valid_suffix = |suffix: &str| {
-        suffix.is_empty()
-            || suffix.strip_prefix('-').is_some_and(|pid| {
-                !pid.is_empty() && pid.len() <= 10 && pid.bytes().all(|b| b.is_ascii_digit())
-            })
-    };
-    if let Some(suffix) = value.strip_prefix("unknown") {
-        return valid_suffix(suffix);
-    }
-    // Historical archives used a compact YYYYMMDD date. Both formats
-    // represent the same timestamp and optional process suffix.
-    let formats = [
-        (
-            15,
-            format_description!("[year][month][day]-[hour][minute][second]"),
-        ),
-        (
-            17,
-            format_description!("[year]-[month]-[day]-[hour][minute][second]"),
-        ),
-    ];
-    formats.into_iter().any(|(length, format)| {
-        value.get(..length).is_some_and(|stamp| {
-            valid_suffix(&value[length..]) && PrimitiveDateTime::parse(stamp, format).is_ok()
-        })
-    })
-}
-
 fn approved_log(name: &str) -> bool {
     name == "app.log"
         || name == "audit.log"
         || name.strip_prefix("app.log.").is_some_and(date)
-        || name
-            .strip_prefix("audit-")
-            .and_then(|s| s.strip_suffix(".log.gz"))
-            .is_some_and(archive_stamp)
+        || super::audit::archive_name(name)
 }
 
 fn unsafe_path() -> io::Error {

@@ -441,8 +441,9 @@ fn archives_previous_run_and_paginates_across_archives() {
     logger.archive_previous_run();
     assert!(!logger.log_path().exists(), "живой файл упакован");
     let archives = logger.archives();
-    assert_eq!(archives.len(), 1);
-    assert!(archives[0]
+    assert!(!archives.incomplete);
+    assert_eq!(archives.paths.len(), 1);
+    assert!(archives.paths[0]
         .file_name()
         .unwrap()
         .to_str()
@@ -646,4 +647,244 @@ fn a_broken_synthetic_archive_does_not_hide_the_live_log() {
     assert_eq!(page.entries[0].target, "LIVE");
     assert!(logger.cached_events().is_none());
     let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn archive_names_keep_current_and_legacy_timestamp_formats() {
+    for name in [
+        "audit-2026-12-31-123456.log.gz",
+        "audit-2026-12-31-123456-123.log.gz",
+        "audit-20261231-123456.log.gz",
+        "audit-20261231-123456-123.log.gz",
+        "audit-20240229-000000.log.gz",
+        "audit-unknown.log.gz",
+        "audit-unknown-123.log.gz",
+    ] {
+        assert!(archive_name(name), "{name}");
+    }
+    for name in [
+        "audit-notes.log.gz",
+        "audit-2026-12-31-123456-.log.gz",
+        "audit-2026-12-31-123456-abc.log.gz",
+        "audit-2026-12-31-123456-12345678901.log.gz",
+        "audit-2026-12-31-12345.log.gz",
+        "audit-2026-12-31-123456-Ж.log.gz",
+        "audit-2026-12-31-123456.log.gz.tmp",
+        "audit-20260229-123456.log.gz",
+        "audit-2026-12-31-246000.log.gz",
+        "audit-20269931-123456.log.gz",
+    ] {
+        assert!(!archive_name(name), "{name}");
+    }
+}
+
+#[test]
+fn archive_scan_bounds_entries_and_classification() {
+    use std::cell::Cell;
+    let visited = Cell::new(0);
+    let classified = Cell::new(0);
+    let entries = (0..MAX_ARCHIVE_SCAN_ENTRIES + 2).map(|i| {
+        visited.set(visited.get() + 1);
+        Ok(i)
+    });
+    let inventory = scan_archive_entries(entries, |_| {
+        classified.set(classified.get() + 1);
+        Ok(None)
+    });
+    assert!(inventory.incomplete);
+    assert_eq!(visited.get(), MAX_ARCHIVE_SCAN_ENTRIES + 1);
+    assert_eq!(classified.get(), MAX_ARCHIVE_SCAN_ENTRIES);
+    assert!(inventory.paths.is_empty());
+
+    let exact = scan_archive_entries((0..MAX_ARCHIVE_SCAN_ENTRIES).map(Ok), |_| Ok(None));
+    assert!(!exact.incomplete);
+}
+
+#[test]
+fn archive_scan_reports_iterator_and_classification_errors_and_sorts() {
+    use std::io::{Error, ErrorKind};
+    let entries = [
+        Ok("audit-2026-12-31-123456.log.gz"),
+        Err(Error::new(
+            ErrorKind::PermissionDenied,
+            "synthetic iterator failure",
+        )),
+        Ok("audit-unknown.log.gz"),
+        Ok("invalid"),
+        Ok("audit-20261231-123456.log.gz"),
+    ];
+    let inventory = scan_archive_entries(entries.into_iter(), |name| {
+        if archive_name(name) {
+            Ok(Some(PathBuf::from(name)))
+        } else {
+            Err(Error::new(
+                ErrorKind::InvalidData,
+                "synthetic classification failure",
+            ))
+        }
+    });
+    assert!(inventory.incomplete);
+    assert_eq!(
+        inventory.paths,
+        [
+            PathBuf::from("audit-unknown.log.gz"),
+            PathBuf::from("audit-20261231-123456.log.gz"),
+            PathBuf::from("audit-2026-12-31-123456.log.gz"),
+        ]
+    );
+}
+
+#[test]
+fn retention_never_deletes_from_incomplete_inventory() {
+    let dir = temp_dir("retention-incomplete");
+    let logger = AuditLogger::new(dir.clone());
+    for i in 0..MAX_ARCHIVES + 2 {
+        fs::write(
+            dir.join(format!("audit-2026-12-31-{:06}.log.gz", i)),
+            b"synthetic",
+        )
+        .unwrap();
+    }
+    let foreign = dir.join("audit-20260229-123456.log.gz");
+    fs::write(&foreign, b"unrecognized archive-like file").unwrap();
+    let unrelated = dir.join("app.log");
+    fs::write(&unrelated, b"unrelated").unwrap();
+    let incomplete = logger.archives();
+    assert!(incomplete.incomplete);
+    assert_eq!(incomplete.paths.len(), MAX_ARCHIVES + 2);
+    logger.prune_archives();
+    assert_eq!(logger.archives().paths.len(), MAX_ARCHIVES + 2);
+    assert!(foreign.exists());
+    assert!(unrelated.exists());
+
+    // A directory that happens to have a generated name is also unsafe.
+    fs::remove_file(&foreign).unwrap();
+    let disguised = dir.join("audit-unknown.log.gz");
+    fs::create_dir(&disguised).unwrap();
+    assert!(logger.archives().incomplete);
+    logger.prune_archives();
+    assert_eq!(logger.archives().paths.len(), MAX_ARCHIVES + 2);
+    assert!(disguised.is_dir());
+    fs::remove_dir(&disguised).unwrap();
+
+    // After repairing the inventory, only the newest fourteen names survive.
+    logger.prune_archives();
+    let complete = logger.archives();
+    assert!(!complete.incomplete);
+    let expected: Vec<_> = (2..MAX_ARCHIVES + 2)
+        .rev()
+        .map(|i| dir.join(format!("audit-2026-12-31-{:06}.log.gz", i)))
+        .collect();
+    assert_eq!(complete.paths, expected);
+    assert!(unrelated.exists());
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn incomplete_archive_inventory_is_not_cached() {
+    let dir = temp_dir("inventory-page");
+    let logger = AuditLogger::new(dir.clone());
+    logger.append(AuditLogger::event(
+        "synthetic actor".into(),
+        AuditAction::Search,
+        "test-host".into(),
+        "OK",
+    ));
+    let invalid = dir.join("audit-notes.log.gz");
+    fs::write(&invalid, b"synthetic invalid name").unwrap();
+    let partial = logger.list(10, 0).unwrap();
+    assert!(partial.incomplete);
+    assert_eq!(partial.total, 1);
+    assert_eq!(partial.entries[0].target, "test-host");
+    assert!(logger.cached_events().is_none());
+    fs::remove_file(invalid).unwrap();
+    let repaired = logger.list(10, 0).unwrap();
+    assert!(!repaired.incomplete);
+    assert_eq!(repaired.total, 1);
+    assert!(logger.cached_events().is_some());
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[cfg(windows)]
+#[test]
+fn migration_only_visits_retained_archives() {
+    let dir = temp_dir("migration-inventory");
+    let logger = AuditLogger::new(dir.clone());
+    let plaintext = b"synthetic legacy row
+";
+    for i in 0..MAX_ARCHIVES + 1 {
+        let file = File::create(dir.join(format!("audit-2026-12-31-{:06}.log.gz", i))).unwrap();
+        let mut encoder = GzEncoder::new(file, Compression::default());
+        encoder.write_all(plaintext).unwrap();
+        encoder.finish().unwrap();
+    }
+    logger.migrate_legacy_plaintext();
+    for i in 0..MAX_ARCHIVES + 1 {
+        let file = File::open(dir.join(format!("audit-2026-12-31-{:06}.log.gz", i))).unwrap();
+        let mut decoded = Vec::new();
+        GzDecoder::new(file).read_to_end(&mut decoded).unwrap();
+        if i == 0 {
+            assert_eq!(decoded, plaintext);
+        } else {
+            assert!(decoded.starts_with(crate::services::secure::ENCRYPTED_PREFIX.as_bytes()));
+        }
+    }
+    assert_eq!(logger.archives().paths.len(), MAX_ARCHIVES + 1);
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn inventory_synthetic_work_benchmark() {
+    use std::{cell::Cell, time::Instant};
+    const COUNT: usize = 40_000;
+    // Permuted, valid timestamp names without filesystem or user log access.
+    let paths: Vec<_> = (0..COUNT)
+        .map(|i| {
+            let seconds = (i * 7919) % 40_009;
+            let (hour, minute, second) = (seconds / 3600, seconds / 60 % 60, seconds % 60);
+            PathBuf::from(format!(
+                "audit-2026-12-31-{hour:02}{minute:02}{second:02}.log.gz"
+            ))
+        })
+        .collect();
+    let start = Instant::now();
+    let mut old: Vec<_> = paths
+        .iter()
+        .filter(|path| {
+            path.file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| {
+                    name.starts_with(ARCHIVE_PREFIX) && name.ends_with(ARCHIVE_SUFFIX)
+                })
+        })
+        .cloned()
+        .collect();
+    old.sort_by(|a, b| b.file_name().cmp(&a.file_name()));
+    let old_elapsed = start.elapsed();
+    assert_eq!(old.len(), COUNT);
+
+    let classified = Cell::new(0);
+    let start = Instant::now();
+    let bounded = scan_archive_entries(paths.iter().cloned().map(Ok), |path| {
+        classified.set(classified.get() + 1);
+        assert!(path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(archive_name));
+        Ok(Some(path))
+    });
+    let bounded_elapsed = start.elapsed();
+    assert!(bounded.incomplete);
+    assert_eq!(classified.get(), MAX_ARCHIVE_SCAN_ENTRIES);
+    assert_eq!(bounded.paths.len(), MAX_ARCHIVE_SCAN_ENTRIES);
+    // On complete input, both implementations keep exactly the same order.
+    let mut old_complete = paths[..MAX_ARCHIVE_SCAN_ENTRIES].to_vec();
+    old_complete.sort_by(|a, b| b.file_name().cmp(&a.file_name()));
+    let complete = scan_archive_entries(
+        paths[..MAX_ARCHIVE_SCAN_ENTRIES].iter().cloned().map(Ok),
+        |path| Ok(Some(path)),
+    );
+    assert!(!complete.incomplete);
+    assert_eq!(complete.paths, old_complete);
+    eprintln!("synthetic inventory paths old={COUNT} new={} old_us={} new_us={} (overflow deliberately incomplete, no filesystem)", classified.get(), old_elapsed.as_micros(), bounded_elapsed.as_micros());
 }
