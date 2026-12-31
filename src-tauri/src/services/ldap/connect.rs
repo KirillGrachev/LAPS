@@ -151,6 +151,24 @@ pub(super) fn extract_host_fqdn(url: &str) -> Option<String> {
     }
 }
 
+/// Only absence of both fields denotes an anonymous connection. Explicit
+/// credentials that are incomplete must fail rather than skip authentication.
+/// A password is an opaque string: never trim or normalize it.
+fn simple_bind_credentials<'a>(
+    bind_dn: Option<&'a str>,
+    password: Option<&'a str>,
+) -> Result<Option<(&'a str, &'a str)>, AppError> {
+    match (bind_dn, password) {
+        (None, None) => Ok(None),
+        (Some(bind_dn), Some(password)) if !password.is_empty() => non_empty(bind_dn)
+            .map(|name| Some((name, password)))
+            .ok_or_else(|| AppError::Validation("Укажите учётную запись и пароль".into())),
+        _ => Err(AppError::Validation(
+            "Укажите учётную запись и пароль".into(),
+        )),
+    }
+}
+
 /// Authenticates the connection. Returns the bind duration in milliseconds.
 ///
 /// On Windows - the Kerberos/NTLM ticket of the currently logged-in user (SSPI).
@@ -195,10 +213,9 @@ pub(super) async fn bind(
         }
     }
 
-    let (Some(bind_dn), Some(password)) = (
-        credentials.bind_dn.and_then(non_empty),
-        credentials.password.and_then(non_empty),
-    ) else {
+    let Some((bind_dn, password)) =
+        simple_bind_credentials(credentials.bind_dn, credentials.password)?
+    else {
         debug!("LDAP: анонимный bind");
         return Ok(0);
     };
@@ -219,6 +236,34 @@ pub(super) async fn bind(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn simple_bind_preserves_password_bytes_and_only_trims_account() {
+        for password in ["  synthetic-secret  ", "   ", "\t\u{00a0}", "normal"] {
+            assert_eq!(
+                simple_bind_credentials(Some("  synthetic-user  "), Some(password)).unwrap(),
+                Some(("synthetic-user", password))
+            );
+        }
+    }
+
+    #[test]
+    fn simple_bind_rejects_incomplete_credentials_instead_of_skipping_bind() {
+        assert_eq!(simple_bind_credentials(None, None).unwrap(), None);
+        for (account, password) in [
+            (Some("synthetic-user"), None),
+            (None, Some("synthetic-secret")),
+            (Some("synthetic-user"), Some("")),
+            (Some("  "), Some("synthetic-secret")),
+            (Some(""), None),
+            (None, Some("")),
+        ] {
+            assert!(matches!(
+                simple_bind_credentials(account, password),
+                Err(AppError::Validation(_))
+            ));
+        }
+    }
 
     #[test]
     fn requires_encrypted_transport_for_credentials() {
